@@ -97,7 +97,8 @@ async fn status(State(app): State<Shared>, h: HeaderMap) -> Result<Json<Value>, 
         let (pos, games): (i64, i64) = c
             .query_row("SELECT COALESCE(SUM(positions), 0), COALESCE(SUM(games), 0) FROM sent WHERE run_id = ?1", [r.id], |x| Ok((x.get(0)?, x.get(1)?)))
             .unwrap_or((0, 0));
-        json!({ "name": r.name, "state": r.state, "positions": pos, "games": games, "nodes": r.nodes, "engine": r.engine_version })
+        let net: Option<String> = c.query_row("SELECT name FROM files WHERE sha256 = ?1", [&r.net_sha], |x| x.get(0)).optional().ok().flatten();
+        json!({ "name": r.name, "state": r.state, "positions": pos, "games": games, "nodes": r.nodes, "engine": r.engine_version, "net": net, "options": r.options })
     });
     let disk = disk_usage(&app.cfg.data_dir);
     Ok(Json(json!({

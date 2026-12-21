@@ -1,13 +1,18 @@
-//! The dashboard's pages, built into the program. (Version 0.1 in progress:
-//! the pages from design/mockups are being wired to the admin API.)
+//! The dashboard's files, built into the program.
 
 use super::Shared;
-use axum::{Router, response::Html, routing::get};
+use axum::{Router, http::header, response::{Html, IntoResponse}, routing::get};
+
+fn asset(kind: &'static str, body: &'static [u8]) -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache")], body)
+}
 
 pub fn routes() -> Router<Shared> {
-    Router::new().route("/", get(|| async {
-        Html(concat!("<!doctype html><meta charset=utf-8><title>IronFarm</title>",
-            "<body style=\"font:16px system-ui;background:#121519;color:#e6eaef;padding:3rem\">",
-            "<h1>IronFarm ", env!("CARGO_PKG_VERSION"), "</h1><p>The server is running. The dashboard is being built.</p>"))
-    }))
+    Router::new()
+        .route("/", get(|| async { Html(include_str!("../../web/dashboard.html")) }))
+        .route("/dashboard.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../../web/dashboard.js")) }))
+        .route("/farm.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../../web/farm.js")) }))
+        .route("/farm.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../../web/farm.css")) }))
+        .route("/rook.png", get(|| async { asset("image/png", include_bytes!("../../web/rook.png")) }))
+        .route("/fonts/montserrat.woff2", get(|| async { asset("font/woff2", include_bytes!("../../web/fonts/montserrat-latin.woff2")) }))
 }

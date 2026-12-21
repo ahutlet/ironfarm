@@ -108,6 +108,7 @@ impl Worker {
             self.day = today;
             self.status.positions_today = 0;
             self.status.sent_today_bytes = 0;
+            self.status.hourly = vec![0; 24];
         }
         if Instant::now() >= self.next_hello {
             match self.hello().await {
@@ -392,6 +393,11 @@ impl Worker {
                 let u: UploadReply = r.json().await?;
                 done = u.size;
                 self.status.positions_today += positions;
+                {
+                    use chrono::Timelike;
+                    if self.status.hourly.len() != 24 { self.status.hourly = vec![0; 24]; }
+                    self.status.hourly[chrono::Local::now().hour() as usize] += positions;
+                }
                 self.status.sent_today_bytes += whole as u64;
                 self.status.last_upload = Some(crate::server::db::now());
                 log(&format!("Sent {games} games of {run} ({}), confirmed", super::commands::size(whole as u64)));

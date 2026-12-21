@@ -65,6 +65,8 @@ pub struct Status {
     pub threads_total: u32,
     pub positions_per_hour: f64,
     pub positions_today: u64,
+    /// Positions sent in each hour of today (local time), for the page's chart.
+    pub hourly: Vec<u64>,
     /// Bytes of each run's file the farm has confirmed.
     pub sent: BTreeMap<String, u64>,
     pub sent_today_bytes: u64,

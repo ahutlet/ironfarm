@@ -16,6 +16,7 @@ pub async fn serve() {
         .route("/farm.css", get(|| async { ([("content-type", "text/css")], include_str!("../../web/farm.css")) }))
         .route("/farm.js", get(|| async { ([("content-type", "text/javascript")], include_str!("../../web/farm.js")) }))
         .route("/rook.png", get(|| async { ([("content-type", "image/png")], include_bytes!("../../web/rook.png").as_slice()) }))
+        .route("/fonts/montserrat.woff2", get(|| async { ([("content-type", "font/woff2")], include_bytes!("../../web/fonts/montserrat-latin.woff2").as_slice()) }))
         .route("/api/local/status", get(status))
         .route("/api/local/pause", post(pause))
         .route("/api/local/resume", post(resume))

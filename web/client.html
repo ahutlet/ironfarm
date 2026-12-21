@@ -4,120 +4,137 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>IronFarm on this computer</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap">
-<link rel="stylesheet" href="farm.css">
+<link rel="icon" href="/rook.png">
+<link rel="stylesheet" href="/farm.css">
+<script src="/farm.js"></script>
 <style>
   .wrap { max-width: 980px; }
   .now { display: flex; align-items: center; gap: 1.2rem; flex-wrap: wrap; }
   .now .what { flex: 1; min-width: 260px; }
-  .now .what h1 { font-size: 1.5rem; }
+  .now .what h1 { font-size: 1.5rem; margin-top: .3rem; }
   .now .what p { margin: .2rem 0 0; color: var(--muted); }
   .threads { display: flex; align-items: center; gap: .8rem; }
   .threads output { min-width: 5.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .hours { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
-  .hours input[type=time] { width: auto; }
-  .radio { display: flex; align-items: center; gap: .5rem; font-size: .9rem; color: var(--ink); margin-bottom: .5rem; cursor: pointer; }
+  .hours { display: flex; gap: .6rem; align-items: center; margin: 0 0 .7rem 1.6rem; }
+  .hours input { width: auto; }
 </style>
 </head>
 <body>
 <div class="wrap">
-
 <header class="top">
-  <span class="brand"><span class="tile-sm"><img src="rook.png" alt=""></span><b>IronFarm</b><span>on this computer</span></span>
+  <span class="brand"><span class="tile-sm"><img src="/rook.png" alt=""></span><b>IronFarm</b><span>on this computer</span></span>
   <span style="margin-right:auto"></span>
-  <span class="mock" title="Layout mockup: every number on this page is made up">Mockup · sample data</span>
+  <div class="seg" data-group="theme" id="theme" style="margin:0"><button type="button" data-val="system">Auto</button><button type="button" data-val="dark">Dark</button><button type="button" data-val="light">Light</button></div>
 </header>
 
 <section class="card now" style="margin-bottom:1rem">
-  <div class="what">
-    <span class="status good"><i>✓</i>Working</span>
-    <h1 style="margin-top:.3rem">Making training games for IronRook</h1>
-    <p>Run gen18 · net TF17-1024 · 12 of 16 threads · low priority, so your own programs come first</p>
+  <div class="what"><span id="chip"></span><h1 id="title">Connecting…</h1><p id="sub"></p></div>
+  <div class="btn-row" id="pause-buttons">
+    <button class="btn" data-pause="3600">Pause 1 hour</button>
+    <button class="btn" data-pause="tomorrow">Pause until tomorrow</button>
+    <button class="btn" data-pause="forever">Pause</button>
   </div>
-  <div class="btn-row">
-    <button class="btn">Pause 1 hour</button>
-    <button class="btn">Pause until tomorrow</button>
-    <button class="btn">Pause</button>
-  </div>
+  <div class="btn-row" id="resume-buttons" hidden><button class="btn primary" id="resume">Resume</button></div>
 </section>
 
+<div class="alert" id="note" hidden><span class="status warning"><i>!</i>Note</span><span class="msg" id="note-text"></span></div>
+
 <dl class="stats">
-  <div class="stat"><dt>Positions per hour</dt><dd class="num">2.9<small>M</small></dd><div class="sub">about 33,000 games</div></div>
-  <div class="stat"><dt>Today</dt><dd class="num">48<small>M</small></dd><div class="sub">since midnight</div></div>
-  <div class="stat"><dt>Sent to the farm</dt><dd class="num">276<small>MB</small></dd><div class="sub">today, last 3 min ago</div></div>
-  <div class="stat"><dt>Waiting to send</dt><dd class="num">1.2<small>MB</small></dd><div class="sub">kept here until confirmed</div></div>
+  <div class="stat"><dt>Positions per hour</dt><dd class="num" id="rate">—</dd><div class="sub" id="rate-sub">while working</div></div>
+  <div class="stat"><dt>Today</dt><dd class="num" id="today">—</dd><div class="sub">positions sent</div></div>
+  <div class="stat"><dt>Sent to the farm</dt><dd class="num" id="sent">—</dd><div class="sub" id="sent-sub"></div></div>
+  <div class="stat"><dt>Waiting to send</dt><dd class="num" id="waiting">—</dd><div class="sub">kept here until confirmed</div></div>
 </dl>
 
 <div class="grid g-main">
-  <section class="card">
-    <div class="card-head"><h2>Positions per hour, today</h2><span class="muted">this computer</span></div>
-    <div class="chart" id="rate-today"></div>
-  </section>
-
+  <section class="card"><div class="card-head"><h2>Positions sent per hour, today</h2><span class="muted">this computer</span></div><div class="chart" id="chart"></div></section>
   <section class="card">
     <div class="card-head"><h2>Limits</h2><span class="muted small">yours to set</span></div>
-    <label class="field"><span>Threads</span>
-      <div class="threads"><input type="range" min="1" max="16" value="12" id="th"><output for="th" id="tho">12 of 16</output></div>
-      <div class="hint">The farm never uses more. Leave a few for yourself if you use this computer.</div>
-    </label>
-    <div class="field" style="font-size:.82rem;color:var(--muted)"><span style="display:block;font-weight:600;margin-bottom:.4rem">When it may run</span>
-      <label class="radio"><input type="radio" name="when"> Any time</label>
-      <label class="radio"><input type="radio" name="when" checked> Only between these hours</label>
-      <div class="hours" style="margin:0 0 .7rem 1.6rem"><input type="time" value="17:00"> <span class="muted">to</span> <input type="time" value="08:00"></div>
-      <label class="radio"><input type="checkbox" checked> Pause while on battery</label>
-    </div>
-    <div class="btn-row"><button class="btn primary">Save limits</button><span class="muted small" style="align-self:center">Applies at once</span></div>
+    <form id="limits">
+      <label class="field"><span>Threads</span>
+        <div class="threads"><input type="range" min="1" max="1" value="1" id="th"><output id="tho"></output></div>
+        <div class="hint">The farm never uses more. Leave a few for yourself if you use this computer.</div></label>
+      <div class="field" style="font-size:.82rem;color:var(--muted)"><span style="display:block;font-weight:600;margin-bottom:.4rem">When it may run</span>
+        <label class="radio"><input type="radio" name="when" value="any"> Any time</label>
+        <label class="radio"><input type="radio" name="when" value="hours"> Only between these hours</label>
+        <div class="hours"><input type="time" id="h-from" value="22:00"> <span class="muted">to</span> <input type="time" id="h-to" value="08:00"></div>
+        <label class="radio"><input type="checkbox" id="battery"> Pause while on battery</label>
+      </div>
+      <div class="btn-row"><button class="btn primary">Save limits</button><span class="muted small" id="saved" style="align-self:center"></span></div>
+    </form>
   </section>
 </div>
 
 <div class="grid g2" style="margin-top:1rem">
-  <section class="card">
-    <div class="card-head"><h2>Recent activity</h2></div>
-    <div class="log">
-      <div><span class="t">18:41</span>Sent <b>412 games</b> (1.6 MB) · confirmed</div>
-      <div><span class="t">18:31</span>Sent <b>398 games</b> (1.5 MB) · confirmed</div>
-      <div><span class="t">18:21</span>Sent <b>405 games</b> (1.6 MB) · confirmed</div>
-      <div><span class="t">18:12</span>Network was unreachable for 2 min · retried, nothing lost</div>
-      <div><span class="t">17:02</span>Farm switched this computer to <b>gen18</b> · downloaded TF17-1024 (90 MB, checksum OK)</div>
-      <div><span class="t">17:01</span>Engine check: bench 811204 nodes · matches</div>
-      <div><span class="t">16:55</span>Limits changed here: 12 threads, 17:00–08:00</div>
-    </div>
-  </section>
-  <section class="card">
-    <div class="card-head"><h2>This computer</h2></div>
-    <dl class="kv">
-      <dt>Joined as</dt><dd>desktop-2</dd>
-      <dt>Farm</dt><dd class="mono">farm.ironrook.dev</dd>
-      <dt>Processor</dt><dd>Ryzen 7 5800X · 16 threads · AVX2 build</dd>
-      <dt>Engine</dt><dd>IronRook 1.3.0 · checked</dd>
-      <dt>IronFarm</dt><dd>0.1.0 · up to date</dd>
-      <dt>Data folder</dt><dd class="mono">C:\ProgramData\IronFarm</dd>
-    </dl>
-    <p class="muted small" style="margin:.9rem 0 .6rem">The farm can choose what this computer runs (which games, which net) within your limits. It cannot run anything else here.</p>
-    <button class="btn danger small">Stop and leave the farm…</button>
+  <section class="card"><div class="card-head"><h2>Recent activity</h2></div><div class="log" id="log"></div></section>
+  <section class="card"><div class="card-head"><h2>This computer</h2></div>
+    <dl class="kv" id="info"></dl>
+    <p class="muted small" style="margin:.9rem 0 0">The farm chooses what this computer runs (which games, which net) within your limits. It cannot run anything else here. To stop for good: <code>ironfarm leave</code>.</p>
   </section>
 </div>
-
-<footer class="foot"><span>Same as <code>ironfarm status</code> · this page is only reachable from this computer</span><span>http://localhost:7979</span></footer>
+<footer class="foot"><span>Same as <code>ironfarm status</code> · only reachable from this computer</span><span id="updated"></span></footer>
 </div>
 
-<script src="farm.js"></script>
 <script>
-  const th = document.getElementById("th"), tho = document.getElementById("tho");
-  th.addEventListener("input", () => (tho.textContent = `${th.value} of 16`));
-  // Sample data: today's hourly rate (made up for the mockup); 0 outside 22:00-08:00 is the owner's limit.
-  const day = new Date(2026, 11, 28, 0, 0);
-  const v = Farm.sample(19, 2.9e6, 0.12, 5);
-  const pts = v.map((y, h) => ({ x: new Date(+day + h * 3600e3), y: h >= 8 && h < 17 ? 0 : y }));
-  Farm.lineChart(document.getElementById("rate-today"), pts, {
-    title: "Positions per hour today on this computer",
-    height: 285,
-    yFmt: (y) => (y ? `${(y / 1e6).toFixed(1)}M` : "0"),
-    xTick: [0, 6, 12, 18].map((h) => ({ t: new Date(+day + h * 3600e3), label: `${String(h).padStart(2, "0")}:00` })),
-    xTip: (x) => `${String(x.getHours()).padStart(2, "0")}:00`,
-    yTip: (y) => (y ? `${(y / 1e6).toFixed(2)}M positions/h` : "Paused (outside allowed hours)"),
-  });
+(() => {
+  const F = window.Farm, $ = (id) => document.getElementById(id);
+  let limitsLoaded = false;
+  const post = (path, body) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) }).then((r) => r.ok ? r.json() : r.text().then((t) => Promise.reject(new Error(t))));
+
+  document.querySelectorAll("#theme button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.val === F.theme()));
+  $("theme").addEventListener("segchange", (e) => F.setTheme(e.detail));
+
+  document.querySelectorAll("[data-pause]").forEach((b) => (b.onclick = async () => {
+    const v = b.dataset.pause;
+    await post("/api/local/pause", v === "forever" ? {} : v === "tomorrow" ? { until_tomorrow: true } : { seconds: +v });
+    load();
+  }));
+  $("resume").onclick = async () => { await post("/api/local/resume"); load(); };
+  $("th").oninput = () => ($("tho").textContent = `${$("th").value} of ${$("th").max}`);
+  $("limits").onsubmit = async (e) => {
+    e.preventDefault();
+    const any = document.querySelector('input[name="when"]:checked')?.value !== "hours";
+    try {
+      await post("/api/local/limits", { threads: +$("th").value, hours: any ? "any" : `${$("h-from").value}-${$("h-to").value}`, on_battery: $("battery").checked ? "pause" : "run" });
+      $("saved").textContent = "Saved. Applies within a few seconds.";
+    } catch (err) { $("saved").textContent = err.message; }
+  };
+
+  async function load() {
+    let d;
+    try { d = await (await fetch("/api/local/status")).json(); } catch { $("title").textContent = "IronFarm is not running"; return; }
+    const s = d.status || {}, alive = s.updated && Date.now() / 1000 - s.updated < 30;
+    const paused = d.paused_until && d.paused_until > Date.now() / 1000;
+    $("chip").innerHTML = !alive ? F.chip("offline", "Not running") : s.working ? F.chip("working") : F.chip(paused ? "paused" : "idle", paused ? "Paused" : "Idle");
+    $("title").textContent = s.working ? "Making training games for IronRook" : alive ? (s.why_idle ? `Not working: ${s.why_idle}` : "Waiting for a job from the farm") : "IronFarm is not running";
+    $("sub").textContent = s.working ? `Run ${s.run} · net ${s.net} · ${s.threads} of ${s.threads_total} threads · low priority, so your own programs come first` : `Joined as ${d.name} on ${d.server}`;
+    $("pause-buttons").hidden = !!paused; $("resume-buttons").hidden = !paused;
+    $("note").hidden = !s.message; $("note-text").textContent = s.message || "";
+    $("rate").textContent = F.short(s.positions_per_hour); $("today").textContent = F.short(s.positions_today);
+    $("sent").textContent = F.bytes(s.sent_today_bytes || 0); $("sent-sub").textContent = s.last_upload ? `today, last ${F.ago(s.last_upload)}` : "today";
+    $("waiting").textContent = F.bytes(s.waiting_bytes || 0);
+    $("log").innerHTML = (d.log || []).map((l) => `<div><span class="t">${F.esc(l.slice(11, 16))}</span>${F.esc(l.slice(18))}</div>`).join("") || `<div class="muted">Nothing yet.</div>`;
+    $("info").innerHTML = [["Joined as", d.name], ["Farm", d.server], ["Processor", `${s.cpu || "?"} · ${s.threads_total} threads${s.build ? ` · ${s.build} build` : ""}`],
+      ["Engine", s.engine ? `IronRook ${s.engine}` : "not downloaded yet"], ["IronFarm", s.version], ["Data folder", s.data_dir]]
+      .map(([k, v]) => `<dt>${k}</dt><dd>${F.esc(v)}</dd>`).join("");
+    if (!limitsLoaded && s.threads_total) {
+      limitsLoaded = true;
+      const th = $("th"); th.max = s.threads_total; th.value = d.limits?.threads || Math.max(1, s.threads_total - 1); th.oninput();
+      const h = d.limits?.hours || "any";
+      document.querySelector(`input[name="when"][value="${h === "any" ? "any" : "hours"}"]`).checked = true;
+      if (h !== "any") { const [a, b] = h.split("-"); $("h-from").value = a; $("h-to").value = b; }
+      $("battery").checked = (d.limits?.on_battery || "pause") === "pause";
+    }
+    const now = new Date(), hourly = s.hourly && s.hourly.length === 24 ? s.hourly : [];
+    const pts = hourly.slice(0, now.getHours() + 1).map((y, h) => { const x = new Date(now); x.setHours(h, 0, 0, 0); return { x, y }; });
+    F.lineChart($("chart"), pts, { height: 260, title: "Positions sent per hour today",
+      xTicks: [0, 6, 12, 18].filter((h) => h <= now.getHours()).map((h) => { const x = new Date(now); x.setHours(h, 0, 0, 0); return { t: x, label: `${String(h).padStart(2, "0")}:00` }; }),
+      xTip: (x) => `${String(x.getHours()).padStart(2, "0")}:00`, yTip: (y) => `${F.num(y)} positions` });
+    $("updated").textContent = `Updated ${now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+  }
+  load();
+  setInterval(load, 5000);
+})();
 </script>
 </body>
 </html>

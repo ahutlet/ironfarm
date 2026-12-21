@@ -1,0 +1,265 @@
+// IronFarm dashboard: renders each tab from the admin API (/api/admin/...).
+// The admin key is kept in this browser's storage after logging in.
+(() => {
+  const F = window.Farm, esc = F.esc, app = document.getElementById("app");
+  const KEY = "ironfarm-admin-key";
+  let key = localStorage.getItem(KEY);
+  let page = "", timer = null, lastRun = null;
+
+  async function api(path, opts = {}) {
+    const headers = { authorization: `Bearer ${key}` };
+    if (opts.json !== undefined) { headers["content-type"] = "application/json"; opts.body = JSON.stringify(opts.json); }
+    const r = await fetch(`/api/admin${path}`, { method: opts.method || (opts.body ? "POST" : "GET"), headers, body: opts.body });
+    const v = await r.json().catch(() => ({}));
+    if (r.status === 401) { login("That admin key was not accepted."); throw new Error("not logged in"); }
+    if (!r.ok) throw new Error(v.error || `The farm answered ${r.status}`);
+    return v;
+  }
+
+  // ---------- login
+  function login(msg = "") {
+    clearInterval(timer);
+    document.getElementById("tabs").hidden = true;
+    document.getElementById("foot").hidden = true;
+    app.innerHTML = `<section class="card login">
+      <h1>IronFarm</h1>
+      <p class="muted">Enter the admin key. It was shown once when the server first started.</p>
+      <form id="login-form"><label class="field"><span>Admin key</span><input id="key" type="password" autocomplete="current-password" placeholder="ifa_…" required></label>
+      <button class="btn primary">Log in</button><div class="error">${esc(msg)}</div></form></section>`;
+    document.getElementById("login-form").onsubmit = async (e) => {
+      e.preventDefault();
+      key = document.getElementById("key").value.trim();
+      try { await api("/status"); localStorage.setItem(KEY, key); start(); }
+      catch (err) { if (err.message !== "not logged in") login(err.message); }
+    };
+  }
+
+  // ---------- router
+  const PAGES = { overview, runs, machines, keys, backups, settings };
+  function start() {
+    document.getElementById("tabs").hidden = false;
+    document.getElementById("foot").hidden = false;
+    window.onhashchange = show;
+    show();
+  }
+  function show() {
+    page = (location.hash || "#overview").slice(1);
+    if (!PAGES[page]) page = "overview";
+    document.querySelectorAll("#tabs a").forEach((a) => a.setAttribute("aria-current", a.hash === `#${page}` ? "page" : "false"));
+    clearInterval(timer);
+    app.innerHTML = `<p class="muted">Loading…</p>`;
+    refresh(true);
+    if (["overview", "machines"].includes(page)) timer = setInterval(() => refresh(false), 10000);
+  }
+  async function refresh(first) {
+    try {
+      await PAGES[page](first);
+      document.getElementById("foot-left").textContent = `IronFarm · ${location.host}`;
+      document.getElementById("foot-right").textContent = `Updated ${new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}${timer ? " · refreshes every 10 s" : ""}`;
+    } catch (e) {
+      if (e.message !== "not logged in") app.insertAdjacentHTML("afterbegin", `<div class="alert"><span class="status warning"><i>!</i>Problem</span><span class="msg">${esc(e.message)}</span></div>`);
+    }
+  }
+  const head = (title, text, button = "") => `<div class="head"><div><h1>${esc(title)}</h1>${text ? `<p>${text}</p>` : ""}</div>${button}</div>`;
+  const empty = (text) => `<div class="empty">${text}</div>`;
+
+  // ---------- overview
+  async function overview() {
+    const [s, ms, rate] = await Promise.all([api("/status"), api("/machines"), api("/rate?hours=168")]);
+    const trouble = ms.filter((m) => m.status === "quiet" || m.status === "offline");
+    const alerts = trouble.map((m) => `<div class="alert">${F.chip(m.status)}<span class="msg"><b>${esc(m.name)}</b> ${m.status === "quiet"
+      ? `has not sent games for ${esc(F.ago(m.last_upload).replace(" ago", ""))} while it says it is working.`
+      : `has not been in contact since ${esc(F.ago(m.last_seen))}.`}</span><a class="btn small" href="#machines">View</a></div>`).join("");
+    const run = s.run;
+    const disk = s.disk ? `<div class="meter-row"><span>Farm disk</span><span class="num muted">${F.bytes(s.disk.used)} of ${F.bytes(s.disk.total)}</span></div>
+      <div class="meter"><div class="fill" style="width:${(100 * s.disk.used / s.disk.total).toFixed(1)}%"></div></div>` : "";
+    app.innerHTML = `${alerts}
+      <dl class="stats">
+        <div class="stat"><dt>Positions per hour</dt><dd class="num">${F.short(s.positions_last_hour)}</dd><div class="sub">${s.machines.working} of ${s.machines.total} machines working</div></div>
+        <div class="stat"><dt>Today</dt><dd class="num">${F.short(s.positions_today)}</dd><div class="sub">since midnight</div></div>
+        <div class="stat"><dt>Current run</dt><dd class="num">${run ? F.short(run.positions) : "—"}</dd><div class="sub">${run ? `${esc(run.name)}, ${F.short(run.games)} games` : "no run yet"}</div></div>
+        <div class="stat"><dt>Machines</dt><dd class="num">${s.machines.total}</dd><div class="sub">${s.machines.quiet + s.machines.offline ? `${s.machines.quiet} quiet, ${s.machines.offline} offline` : "all in contact"}</div></div>
+      </dl>
+      <div class="grid g-main">
+        <section class="card"><div class="card-head"><h2>Positions per hour, last 7 days</h2><span class="muted">all machines</span></div><div class="chart" id="rate"></div></section>
+        <div class="stack">
+          <section class="card"><div class="card-head"><h2>Current run</h2><a class="muted small" href="#runs">All runs</a></div>
+            ${run ? `<dl class="kv"><dt>Run</dt><dd><b>${esc(run.name)}</b> ${F.chip(run.state === "active" ? "active" : "paused")}</dd>
+              <dt>Net</dt><dd>${esc(run.net || "—")}</dd><dt>Engine</dt><dd>IronRook ${esc(run.engine)}</dd>
+              <dt>Search</dt><dd>${F.num(run.nodes)} nodes a move</dd><dt>Games</dt><dd class="num">${F.num(run.games)}</dd></dl>`
+              : empty(`No run yet. <a href="#runs">Start one</a>.`)}
+          </section>
+          <section class="card"><div class="card-head"><h2>Storage</h2><a class="muted small" href="#backups">Backups</a></div>${disk || empty("Disk use not available.")}</section>
+        </div>
+      </div>
+      <section class="card" style="margin-top:1rem"><div class="card-head"><h2>Machines</h2><a class="muted small" href="#machines">All ${ms.length}</a></div>
+        ${machineTable(ms.slice().sort((a, b) => b.positions_last_hour - a.positions_last_hour).slice(0, 6), false)}</section>`;
+    const pts = rate.map((r) => ({ x: new Date(r.t * 1000), y: r.positions }));
+    const ticks = pts.filter((p) => p.x.getHours() === 0).map((p) => ({ t: p.x, label: p.x.toLocaleDateString("en", { weekday: "short", day: "numeric" }) }));
+    F.lineChart(document.getElementById("rate"), pts, {
+      height: 300, title: "Positions per hour over the last 7 days", xTicks: ticks,
+      xTip: (x) => x.toLocaleString("en", { weekday: "short", hour: "2-digit", minute: "2-digit" }),
+      yTip: (y) => `${F.num(y)} positions`,
+    });
+  }
+
+  function machineTable(ms, full) {
+    if (!ms.length) return empty(`No machines yet. <a href="#keys">Make a key</a> for the first one.`);
+    const top = Math.max(1, ...ms.map((m) => m.positions_last_hour));
+    const rows = ms.map((m) => {
+      const label = m.status === "idle" && m.why_idle ? `Idle: ${m.why_idle}` : m.status === "paused" ? "Paused by you" : null;
+      const rate = m.positions_last_hour ? `<div class="mbar"><span>${F.short(m.positions_last_hour)}</span><div class="track"><div class="fill" style="width:${(100 * m.positions_last_hour / top).toFixed(0)}%"></div></div></div>` : `<div class="mbar"><span>—</span></div>`;
+      const cpu = `${esc(m.cpu || "")}${full ? ` · ${esc(m.os)}` : ""}`;
+      return `<tr><td>${esc(m.name)}<span class="sub">${cpu}</span></td><td>${F.chip(m.status, label)}</td>
+        ${full ? `<td class="num hide-sm">${m.threads} of ${m.threads_total}</td><td class="hide-sm">${esc(m.limits?.hours === "any" || !m.limits?.hours ? "Any time" : m.limits.hours)}</td><td class="hide-sm">${esc(m.build || "—")}</td>` : ""}
+        <td class="r">${rate}</td><td class="r hide-sm">${F.short(m.positions_today)}</td><td class="r hide-sm">${esc(F.ago(m.last_upload))}</td>
+        ${full ? `<td><button class="btn quiet small" data-machine="${m.id}" data-act="${m.paused_by_owner ? "resume" : "pause"}">${m.paused_by_owner ? "Resume" : "Pause"}</button></td>` : ""}</tr>`;
+    }).join("");
+    return `<div class="table-wrap"><table><thead><tr><th>Machine</th><th>Status</th>
+      ${full ? `<th class="hide-sm">Threads</th><th class="hide-sm">Hours</th><th class="hide-sm">Build</th>` : ""}
+      <th class="r">Positions / hour</th><th class="r hide-sm">Today</th><th class="r hide-sm">Last sent</th>${full ? "<th></th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+
+  // ---------- machines
+  async function machines() {
+    const ms = await api("/machines");
+    app.innerHTML = head("Machines", "Each machine's owner sets its limits; the farm never uses more threads or hours than they allow.", `<a class="btn primary" href="#keys">Add a machine</a>`)
+      + `<section class="card">${machineTable(ms, true)}</section>
+      <p class="muted small" style="margin-top:.8rem">Quiet: says it is working but sent nothing for 30 minutes. Offline: no contact for 10 minutes. Pause stops that machine after its current games.</p>`;
+    app.querySelectorAll("[data-machine]").forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      await api(`/machines/${b.dataset.machine}/${b.dataset.act}`, { json: {} });
+      refresh(false);
+    }));
+  }
+
+  // ---------- runs and files
+  async function runs() {
+    const [rs, files] = await Promise.all([api("/runs"), api("/files")]);
+    const nets = files.filter((f) => f.kind === "net"), engines = [...new Set(files.filter((f) => f.kind === "engine").map((f) => f.version))];
+    lastRun = rs[0];
+    const rows = rs.map((r) => `<tr><td><b>${esc(r.name)}</b><span class="sub">${F.num(r.nodes)} nodes${r.options ? ` · ${esc(r.options)}` : ""}</span></td>
+      <td>${F.chip(r.state)}</td><td>${esc(r.net)}</td><td>${esc(r.engine)}</td><td class="r">${F.short(r.positions)}</td><td class="r">${F.short(r.games)}</td>
+      <td class="hide-sm">${F.date(r.created)}${r.ended ? ` – ${F.date(r.ended)}` : " →"}</td><td class="r">${r.machines}</td>
+      <td>${r.state === "active" ? `<button class="btn quiet small" data-run="${esc(r.name)}" data-act="pause">Pause</button>` : r.state === "paused" ? `<button class="btn quiet small" data-run="${esc(r.name)}" data-act="resume">Resume</button>` : ""}</td></tr>`).join("");
+    const fileRows = files.map((f) => `<tr><td>${esc(f.name)}</td><td>${esc(f.kind)}</td><td>${esc(f.platform || "—")}</td><td>${esc(f.version || "—")}</td>
+      <td class="r">${F.bytes(f.bytes)}</td><td class="mono hide-sm">${esc(f.sha256.slice(0, 12))}</td><td class="hide-sm">${F.date(f.added)}</td></tr>`).join("");
+    app.innerHTML = head("Runs", "A run is one datagen setting on one net. Machines switch to a new run after their current games; the old run's data stays.",
+      `<button class="btn primary" id="new-run-btn">New run</button>`) + `
+      <section class="panel" id="new-run" hidden style="margin-bottom:1rem">
+        <div class="card-head" style="display:flex;justify-content:space-between;margin-bottom:.8rem"><h2>New run</h2><button class="btn quiet" type="button" id="new-run-cancel">Cancel</button></div>
+        ${!nets.length || !engines.length ? `<p class="muted">Upload a net and at least one IronRook build first (below).</p>` : `
+        <form id="run-form"><div class="form-grid">
+          <label class="field"><span>Name</span><input name="name" required pattern="[A-Za-z0-9_-]+" placeholder="gen18"></label>
+          <label class="field"><span>Net</span><select name="net">${nets.map((n) => `<option value="${esc(n.sha256)}">${esc(n.name)} (${F.bytes(n.bytes)})</option>`).join("")}</select></label>
+          <label class="field"><span>IronRook version</span><select name="engine">${engines.map((v) => `<option>${esc(v)}</option>`).join("")}</select></label>
+          <label class="field"><span>Bench</span><input name="bench" required inputmode="numeric" pattern="[0-9]+" placeholder="811204"><div class="hint">What <code>ironrook bench EvalFile=&lt;net&gt;</code> prints. Every machine checks its build against it.</div></label>
+          <label class="field"><span>Nodes per move</span><input name="nodes" value="${lastRun ? lastRun.nodes : 5000}" inputmode="numeric" pattern="[0-9]+"></label>
+        </div>
+        <label class="field"><span>Other datagen options</span><input name="options" class="mono" value="${esc(lastRun ? lastRun.options : "unique_starts=1")}"><div class="hint">Passed to <code>ironrook datagen</code> as they are.</div></label>
+        <div class="btn-row"><button class="btn primary">Start run</button><span class="error" id="run-err"></span></div></form>`}
+      </section>
+      <section class="card">${rs.length ? `<div class="table-wrap"><table><thead><tr><th>Run</th><th>Status</th><th>Net</th><th>Engine</th><th class="r">Positions</th><th class="r">Games</th><th class="hide-sm">Dates</th><th class="r">Machines</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : empty("No runs yet.")}</section>
+      <div class="head" style="margin-top:2rem"><div><h1 style="font-size:1.25rem">Nets and IronRook builds</h1><p>Machines download these only from the farm and check their checksums.</p></div></div>
+      <section class="card">${files.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Kind</th><th>Platform</th><th>Version</th><th class="r">Size</th><th class="hide-sm">Checksum</th><th class="hide-sm">Added</th></tr></thead><tbody>${fileRows}</tbody></table></div>` : empty("Nothing uploaded yet.")}
+        <form id="file-form" style="margin-top:1rem"><div class="form-grid">
+          <label class="field"><span>File</span><input type="file" name="file" required></label>
+          <label class="field"><span>Kind</span><select name="kind"><option value="net">Net</option><option value="engine">IronRook build</option></select></label>
+          <label class="field" data-engine hidden><span>Platform</span><select name="platform"><option>linux-avx512</option><option>linux-avx2</option><option>linux-arm64</option><option>windows-avx2</option><option>macos-arm64</option></select></label>
+          <label class="field" data-engine hidden><span>Version</span><input name="version" placeholder="1.3.0"></label>
+        </div><div class="btn-row"><button class="btn">Upload</button><span class="muted small" id="file-msg"></span></div></form>
+      </section>`;
+    const panel = document.getElementById("new-run");
+    document.getElementById("new-run-btn").onclick = () => (panel.hidden = false);
+    document.getElementById("new-run-cancel").onclick = () => (panel.hidden = true);
+    const rf = document.getElementById("run-form");
+    if (rf) rf.onsubmit = async (e) => {
+      e.preventDefault();
+      const d = Object.fromEntries(new FormData(rf));
+      try { await api("/runs", { json: { name: d.name, net: d.net, engine: d.engine, bench: +d.bench, nodes: +d.nodes, options: d.options } }); refresh(false); }
+      catch (err) { document.getElementById("run-err").textContent = err.message; }
+    };
+    app.querySelectorAll("[data-run]").forEach((b) => (b.onclick = async () => { await api(`/runs/${encodeURIComponent(b.dataset.run)}/${b.dataset.act}`, { json: {} }); refresh(false); }));
+    const ff = document.getElementById("file-form");
+    ff.kind.onchange = () => ff.querySelectorAll("[data-engine]").forEach((x) => (x.hidden = ff.kind.value !== "engine"));
+    ff.onsubmit = async (e) => {
+      e.preventDefault();
+      const file = ff.file.files[0], msg = document.getElementById("file-msg");
+      const q = new URLSearchParams({ kind: ff.kind.value, name: file.name.replace(/\.[^.]+$/, "") });
+      if (ff.kind.value === "engine") { q.set("platform", ff.platform.value); q.set("version", ff.version.value); }
+      msg.textContent = `Uploading ${F.bytes(file.size)}…`;
+      try { const v = await api(`/files?${q}`, { body: file }); msg.textContent = `Uploaded (sha256 ${v.sha256.slice(0, 12)}).`; setTimeout(() => refresh(false), 800); }
+      catch (err) { msg.textContent = err.message; }
+    };
+  }
+
+  // ---------- keys
+  async function keys() {
+    const ks = await api("/keys");
+    const rows = ks.map((k) => `<tr><td>${esc(k.name)}</td><td>${k.machines ? esc(k.machines) : `<span class="muted">not joined yet</span>`}</td>
+      <td class="hide-sm">${k.may_test ? "Datagen, timed tests" : "Datagen"}</td><td class="hide-sm">${F.date(k.created)}</td><td>${esc(F.ago(k.last_seen))}</td>
+      <td>${k.revoked ? `<span class="muted">Revoked</span>` : `<button class="btn danger small" data-revoke="${esc(k.name)}">Revoke</button>`}</td></tr>`).join("");
+    app.innerHTML = head("Keys", "A machine joins with a key. Without one the program does nothing; a revoked key stops its machines at their next contact (their data stays).",
+      `<button class="btn primary" id="new-key-btn">New key</button>`) + `
+      <section class="panel" id="new-key" hidden style="margin-bottom:1rem">
+        <form id="key-form"><div class="form-grid">
+          <label class="field"><span>Name</span><input name="name" required maxlength="64" placeholder="desktop-5"><div class="hint">Usually the machine's name. One key can serve several machines.</div></label>
+          <label class="field"><span>May also run</span><label class="radio" style="margin-top:.4rem"><input type="checkbox" name="tests"> Timed test games (machines with steady speed)</label></label>
+        </div><div class="btn-row"><button class="btn primary">Make key</button><button class="btn quiet" type="button" id="key-cancel">Cancel</button><span class="error" id="key-err"></span></div></form>
+        <div id="key-out"></div>
+      </section>
+      <section class="card">${ks.length ? `<div class="table-wrap"><table><thead><tr><th>Key</th><th>Machines</th><th class="hide-sm">May run</th><th class="hide-sm">Created</th><th>Last contact</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : empty("No keys yet.")}</section>`;
+    const panel = document.getElementById("new-key");
+    document.getElementById("new-key-btn").onclick = () => (panel.hidden = false);
+    document.getElementById("key-cancel").onclick = () => (panel.hidden = true);
+    const kf = document.getElementById("key-form");
+    kf.onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const v = await api("/keys", { json: { name: kf.name.value.trim(), tests: kf.tests.checked } });
+        const line = (os) => `<div data-seg="os" data-val="${os}" ${os === "linux" ? "" : "hidden"}><div class="cmd"><code>${esc(v.install[os])}</code><button class="btn small copy" type="button">Copy</button></div></div>`;
+        document.getElementById("key-out").innerHTML = `<hr style="border:0;border-top:1px solid var(--line);margin:1rem 0">
+          <h2 style="margin-bottom:.4rem">Key for “${esc(v.name)}”</h2><p class="muted small" style="margin:0 0 .8rem">Send the owner the line for their system. The key is shown only now.</p>
+          <div class="seg" data-group="os"><button type="button" aria-pressed="true" data-val="linux">Linux</button><button type="button" aria-pressed="false" data-val="windows">Windows</button><button type="button" aria-pressed="false" data-val="macos">macOS</button><button type="button" aria-pressed="false" data-val="docker">Docker</button></div>
+          ${["linux", "windows", "macos", "docker"].map(line).join("")}<div class="hint">Then on that machine: <code>ironfarm service install</code> keeps it running after restarts.</div>`;
+        kf.hidden = true;
+      } catch (err) { document.getElementById("key-err").textContent = err.message; }
+    };
+    app.querySelectorAll("[data-revoke]").forEach((b) => (b.onclick = async () => {
+      if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Click again to revoke"; setTimeout(() => { b.dataset.confirm = ""; b.textContent = "Revoke"; }, 4000); return; }
+      await api(`/keys/${encodeURIComponent(b.dataset.revoke)}/revoke`, { json: {} });
+      refresh(false);
+    }));
+  }
+
+  // ---------- backups
+  async function backups() {
+    const s = await api("/status");
+    app.innerHTML = head("Backups", "Every night the farm pushes new data to Hugging Face and checks each part's size and checksum against the hub.") + `
+      <div class="grid g2">
+        <section class="card"><div class="card-head"><h2>Hugging Face</h2></div><p class="muted">Nightly backups arrive in the next update of version 0.1. Until then nothing leaves this server, and nothing is deleted.</p></section>
+        <section class="card"><div class="card-head"><h2>Farm disk</h2></div>${s.disk ? `<div class="meter-row"><span>Used</span><span class="num muted">${F.bytes(s.disk.used)} of ${F.bytes(s.disk.total)} · ${(100 * s.disk.used / s.disk.total).toFixed(0)}%</span></div>
+          <div class="meter"><div class="fill" style="width:${(100 * s.disk.used / s.disk.total).toFixed(1)}%"></div></div>` : empty("Not available.")}
+          <p class="muted small" style="margin:.8rem 0 0">Nothing is deleted while the disk is under 85%. Above it, the farm frees only the oldest data already verified on Hugging Face, and tells you. Everything else is deleted by hand.</p></section>
+      </div>`;
+  }
+
+  // ---------- settings
+  async function settings() {
+    const s = await api("/status");
+    const t = F.theme();
+    app.innerHTML = head("Settings", "") + `
+      <div class="grid g2">
+        <section class="card"><div class="card-head"><h2>Theme</h2></div>
+          <div class="seg" data-group="theme">${[["system", "Match system"], ["dark", "Dark"], ["light", "Light"]].map(([v, l]) => `<button type="button" aria-pressed="${t === v}" data-val="${v}">${l}</button>`).join("")}</div>
+          <p class="muted small" style="margin:.4rem 0 0">Kept in this browser.</p></section>
+        <section class="card"><div class="card-head"><h2>This farm</h2></div>
+          <dl class="kv"><dt>Server</dt><dd>IronFarm ${esc(s.version)}</dd><dt>Address</dt><dd class="mono">${esc(location.origin)}</dd></dl>
+          <div class="btn-row" style="margin-top:1rem"><button class="btn danger small" id="logout">Log out of this browser</button></div></section>
+      </div>`;
+    app.querySelector('[data-group="theme"]').addEventListener("segchange", (e) => F.setTheme(e.detail));
+    document.getElementById("logout").onclick = () => { localStorage.removeItem(KEY); key = null; login(); };
+  }
+
+  if (key) start(); else login();
+})();
