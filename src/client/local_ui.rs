@@ -4,7 +4,7 @@
 //! the commands do.
 
 use super::config::{self, Config, Status, log};
-use axum::{Json, Router, http::StatusCode, response::Html, routing::{get, post}};
+use axum::{Json, Router, http::StatusCode, routing::{get, post}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -12,9 +12,9 @@ pub const PORT: u16 = 7979;
 
 pub async fn serve() {
     let app = Router::new()
-        .route("/", get(|| async { Html(include_str!("../../web/client.html")) }))
-        .route("/farm.css", get(|| async { ([("content-type", "text/css")], include_str!("../../web/farm.css")) }))
-        .route("/farm.js", get(|| async { ([("content-type", "text/javascript")], include_str!("../../web/farm.js")) }))
+        .route("/", get(|| async { crate::server::web::page(include_str!("../../web/client.html")) }))
+        .route("/farm.css", get(|| async { crate::server::web::versioned("text/css; charset=utf-8", crate::server::web::CSS) }))
+        .route("/farm.js", get(|| async { crate::server::web::versioned("text/javascript; charset=utf-8", crate::server::web::FARM_JS) }))
         .route("/logo.png", get(|| async { ([("content-type", "image/png")], include_bytes!("../../web/logo.png").as_slice()) }))
         .route("/favicon.png", get(|| async { ([("content-type", "image/png")], include_bytes!("../../web/favicon.png").as_slice()) }))
         .route("/fonts/montserrat.woff2", get(|| async { ([("content-type", "font/woff2")], include_bytes!("../../web/fonts/montserrat-latin.woff2").as_slice()) }))

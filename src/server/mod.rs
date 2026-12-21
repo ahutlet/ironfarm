@@ -5,7 +5,7 @@ mod admin_api;
 pub mod auth;
 pub mod push;
 pub mod db;
-mod web;
+pub mod web;
 
 use crate::proto::{self, EngineRef, Hello, HelloReply, Job, NetRef, UploadReply};
 use anyhow::{Context, Result};

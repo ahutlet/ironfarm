@@ -101,6 +101,7 @@
     if (!PAGES[page]) page = "overview";
     document.querySelectorAll("#tabs a").forEach((a) => a.setAttribute("aria-current", a.hash === `#${page}` ? "page" : "false"));
     clearInterval(timer);
+    lastRate = "";
     app.innerHTML = `<p class="muted">Loading…</p>`;
     refresh(true);
     if (["overview", "machines"].includes(page)) timer = setInterval(() => refresh(false), 10000);
@@ -114,6 +115,22 @@
       if (e.message !== "not logged in") app.insertAdjacentHTML("afterbegin", `<div class="alert"><span class="status warning"><i>!</i>Problem</span><span class="msg">${esc(e.message)}</span></div>`);
     }
   }
+  // Refreshes swap in only the parts of the page that changed, so nothing jumps.
+  // A chart already drawn is kept (moved into the new card) unless its data changed.
+  function patch(host, html) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html.trim();
+    const fresh = [...tpl.content.children], old = [...host.children];
+    if (fresh.length !== old.length || old.some((o, i) => o.tagName !== fresh[i].tagName)) { host.replaceChildren(...fresh); return; }
+    fresh.forEach((n, i) => {
+      const o = old[i], bare = o.cloneNode(true);
+      bare.querySelectorAll(".chart").forEach((c) => c.replaceChildren());
+      if (bare.outerHTML === n.outerHTML) return;
+      n.querySelectorAll(".chart[id]").forEach((c) => { const keep = o.querySelector(`#${c.id}`); if (keep) c.replaceWith(keep); });
+      o.replaceWith(n);
+    });
+  }
+  let lastRate = "";
   const head = (title, text, button = "") => `<div class="head"><div><h1>${esc(title)}</h1>${text ? `<p>${text}</p>` : ""}</div>${button}</div>`;
   const empty = (text) => `<div class="empty">${text}</div>`;
 
@@ -127,7 +144,7 @@
     const run = s.run;
     const disk = s.disk ? `<div class="meter-row"><span>Farm disk</span><span class="num muted">${F.bytes(s.disk.used)} of ${F.bytes(s.disk.total)}</span></div>
       <div class="meter"><div class="fill" style="width:${(100 * s.disk.used / s.disk.total).toFixed(1)}%"></div></div>` : "";
-    app.innerHTML = `${alerts}
+    patch(app, `${alerts}
       <dl class="stats">
         <div class="stat"><dt>Positions per hour</dt><dd class="num">${F.short(s.positions_last_hour)}</dd><div class="sub">${s.machines.working} of ${s.machines.total} machines working</div></div>
         <div class="stat"><dt>Today</dt><dd class="num">${F.short(s.positions_today)}</dd><div class="sub">since midnight</div></div>
@@ -147,7 +164,10 @@
         </div>
       </div>
       <section class="card" style="margin-top:1rem"><div class="card-head"><h2>Machines</h2><a class="muted small" href="#machines">All ${ms.length}</a></div>
-        ${machineTable(ms.slice().sort((a, b) => b.positions_last_hour - a.positions_last_hour).slice(0, 6), false)}</section>`;
+        ${machineTable(ms.slice().sort((a, b) => b.positions_last_hour - a.positions_last_hour).slice(0, 6), false)}</section>`);
+    const host = document.getElementById("rate"), key = JSON.stringify(rate);
+    if (key === lastRate && host.firstChild) return;
+    lastRate = key;
     const pts = rate.map((r) => ({ x: new Date(r.t * 1000), y: r.positions }));
     const ticks = pts.filter((p) => p.x.getHours() === 0).map((p) => ({ t: p.x, label: p.x.toLocaleDateString("en", { weekday: "short", day: "numeric" }) }));
     F.lineChart(document.getElementById("rate"), pts, {
@@ -177,9 +197,9 @@
   // ---------- machines
   async function machines() {
     const ms = await api("/machines");
-    app.innerHTML = head("Machines", "Each machine's owner sets its limits; the farm never uses more threads or hours than they allow.", `<a class="btn primary" href="#keys">Add a machine</a>`)
+    patch(app, head("Machines", "Each machine's owner sets its limits; the farm never uses more threads or hours than they allow.", `<a class="btn primary" href="#keys">Add a machine</a>`)
       + `<section class="card">${machineTable(ms, true)}</section>
-      <p class="muted small" style="margin-top:.8rem">Quiet: says it is working but sent nothing for 30 minutes. Offline: no contact for 10 minutes. Pause stops that machine after its current games.</p>`;
+      <p class="muted small" style="margin-top:.8rem">Quiet: says it is working but sent nothing for 30 minutes. Offline: no contact for 10 minutes. Pause stops that machine after its current games.</p>`);
     app.querySelectorAll("[data-machine]").forEach((b) => (b.onclick = async () => {
       b.disabled = true;
       await api(`/machines/${b.dataset.machine}/${b.dataset.act}`, { json: {} });
