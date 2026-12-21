@@ -26,6 +26,9 @@ struct Running {
     threads: u32,
     engine: String,
     net: String,
+    /// The datagen options it was started with (a change, e.g. a new shard
+    /// when machines join the farm, restarts it after its current games).
+    options: String,
     stop_asked: Option<Instant>,
 }
 
@@ -202,7 +205,7 @@ impl Worker {
     async fn work(&mut self, job: Job) -> Result<()> {
         let threads = self.cfg.threads(self.status.threads_total);
         if let Some(r) = &self.running {
-            let same = r.run == job.run && r.threads == threads && r.engine == job.engine.sha256 && r.net == job.net.sha256;
+            let same = r.run == job.run && r.threads == threads && r.engine == job.engine.sha256 && r.net == job.net.sha256 && r.options == job.options;
             if same || r.stop_asked.is_some() {
                 return Ok(());
             }
@@ -256,7 +259,7 @@ impl Worker {
         self.status.net = Some(job.net.name.clone());
         self.status.engine = Some(job.engine.version.clone());
         self.status.threads = threads;
-        self.running = Some(Running { child, run: job.run, threads, engine: job.engine.sha256, net: job.net.sha256, stop_asked: None });
+        self.running = Some(Running { child, run: job.run, threads, engine: job.engine.sha256, net: job.net.sha256, options: job.options, stop_asked: None });
         Ok(())
     }
 

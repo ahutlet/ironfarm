@@ -201,7 +201,7 @@ async fn hello(State(app): State<Shared>, h: HeaderMap, Json(m): Json<Hello>) ->
                 Some((sha, bytes, url)) => Some(Job {
                     run: run.name.clone(),
                     nodes: run.nodes as u32,
-                    options: machine_options(&run.options, mid),
+                    options: machine_options(&run.options, shard_of(&c, mid)),
                     engine: EngineRef { version: run.engine_version.clone(), sha256: sha, bytes: bytes as u64, bench: run.bench as u64, url },
                     net: NetRef { name: net.0, sha256: run.net_sha.clone(), bytes: net.1 as u64, url: net.2 },
                 }),
@@ -227,17 +227,30 @@ struct UploadQuery {
     name: String,
 }
 
-/// Shards for `shard=auto`: each machine plays its own slice of IronRook's
-/// openings (`shard=i/n`, IronRook 1.2.3 and later), so no two machines play
-/// the same opening. Machines past SHARDS share slices (still far fewer copies).
-pub const SHARDS: i64 = 64;
+/// `shard=auto`: this machine's place among the farm's machines (keys not
+/// revoked, seen in the last day, in the order they joined) and how many there
+/// are. Together the machines cover every opening (IronRook's `shard=i/n`
+/// splits the 400 two-move prefixes), and no two of them play the same one.
+fn shard_of(c: &rusqlite::Connection, mid: i64) -> (usize, usize) {
+    let since = db::now() - 86_400;
+    let ids: Vec<i64> = c
+        .prepare("SELECT m.id FROM machines m JOIN keys k ON k.id = m.key_id WHERE k.revoked IS NULL AND (m.last_seen >= ?1 OR m.id = ?2) ORDER BY m.id")
+        .and_then(|mut st| st.query_map(params![since, mid], |r| r.get(0))?.collect())
+        .unwrap_or_default();
+    let n = ids.len().clamp(1, 400);
+    (ids.iter().position(|&x| x == mid).unwrap_or(0) % n, n)
+}
 
 /// A run's options as one machine runs them: `shard=auto` becomes that
-/// machine's own `shard=i/SHARDS`.
-fn machine_options(options: &str, mid: i64) -> String {
+/// machine's `shard=i/n` (left out when it is the only machine).
+fn machine_options(options: &str, (i, n): (usize, usize)) -> String {
     options
         .split_whitespace()
-        .map(|o| if o == "shard=auto" { format!("shard={}/{SHARDS}", (mid - 1).rem_euclid(SHARDS)) } else { o.to_string() })
+        .filter_map(|o| match o {
+            "shard=auto" if n <= 1 => None,
+            "shard=auto" => Some(format!("shard={i}/{n}")),
+            o => Some(o.to_string()),
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -356,8 +369,8 @@ impl futures_core::Stream for ReceiverStream {
 mod tests {
     #[test]
     fn shard_auto() {
-        assert_eq!(super::machine_options("nodes=5000 shard=auto unique_starts=1", 1), "nodes=5000 shard=0/64 unique_starts=1");
-        assert_eq!(super::machine_options("shard=auto", 66), "shard=1/64");
-        assert_eq!(super::machine_options("plausible=50", 7), "plausible=50");
+        assert_eq!(super::machine_options("nodes=5000 shard=auto unique_starts=1", (2, 4)), "nodes=5000 shard=2/4 unique_starts=1");
+        assert_eq!(super::machine_options("shard=auto unique_starts=1", (0, 1)), "unique_starts=1");
+        assert_eq!(super::machine_options("plausible=50", (3, 7)), "plausible=50");
     }
 }
