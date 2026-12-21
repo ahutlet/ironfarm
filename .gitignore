@@ -1,0 +1,7 @@
+/target
+# a server's or client's local state: never committed
+/data/
+*.db
+*.db-journal
+*.env
+ironfarm.toml
