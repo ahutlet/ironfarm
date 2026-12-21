@@ -103,7 +103,13 @@ async fn run_inner(app: &Shared, reason: &str) -> Result<Value> {
             let index = match index {
                 Some(i) => i,
                 None => {
-                    let next: i64 = c.query_row("SELECT COALESCE(MAX(hf_index), 0) + 1 FROM sent WHERE run_id = ?1", [run_id], |x| x.get(0))?;
+                    // Numbers are unique within a generation (several runs can
+                    // share one, e.g. gen17 and gen17b): file names on the hub
+                    // carry only the generation.
+                    let g = generation(&run);
+                    let mut st = c.prepare("SELECT r.name, s.hf_index FROM sent s JOIN runs r ON r.id = s.run_id WHERE s.hf_index IS NOT NULL")?;
+                    let used: Vec<(String, i64)> = st.query_map([], |x| Ok((x.get(0)?, x.get(1)?)))?.collect::<Result<_, _>>()?;
+                    let next = used.iter().filter(|(r, _)| generation(r) == g).map(|(_, i)| *i).max().unwrap_or(0) + 1;
                     c.execute("UPDATE sent SET hf_index = ?1 WHERE run_id = ?2 AND machine_id = ?3", params![next, run_id, mid])?;
                     next
                 }
@@ -283,5 +289,16 @@ pub async fn schedule(app: Shared) {
             done_on = Some(now.date_naive());
             let _ = run(app.clone(), "nightly").await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn generations() {
+        assert_eq!(super::generation("gen17"), "gen17");
+        assert_eq!(super::generation("gen17b"), "gen17");
+        assert_eq!(super::generation("gen18-shard"), "gen18");
+        assert_eq!(super::generation("test"), "test");
     }
 }
