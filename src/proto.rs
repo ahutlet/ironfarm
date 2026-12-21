@@ -99,6 +99,7 @@ pub fn platforms(os: &str, arch: &str, flags: &[String]) -> Vec<String> {
         }
         ("windows", "x86_64") if has("avx2") => vec!["windows-avx2".into()],
         ("macos", "aarch64") => vec!["macos-arm64".into()],
+        ("macos", "x86_64") if has("avx2") => vec!["macos-avx2".into()],
         ("linux", "aarch64") => vec!["linux-arm64".into()],
         _ => Vec::new(),
     }

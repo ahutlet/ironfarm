@@ -240,7 +240,7 @@ pub enum AdminFiles {
     List(Output),
     /// Upload a net or an IronRook build. Machines download it from the farm,
     /// never from anywhere else, and check its checksum.
-    #[command(after_help = "Examples:\n  ironfarm admin files add nets/TF17-1024.nnue --kind net\n  ironfarm admin files add ironrook-linux-avx512 --kind engine --platform linux-avx512 --version 1.3.0\n\nPlatforms: linux-avx512, linux-avx2, linux-arm64, windows-avx2, macos-arm64")]
+    #[command(after_help = "Examples:\n  ironfarm admin files add nets/TF17-1024.nnue --kind net\n  ironfarm admin files add ironrook-linux-avx512 --kind engine --platform linux-avx512 --version 1.3.0\n\nPlatforms: linux-avx512, linux-avx2, linux-arm64, windows-avx2, macos-arm64, macos-avx2")]
     Add {
         /// The file to upload.
         path: String,

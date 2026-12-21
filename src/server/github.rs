@@ -53,6 +53,7 @@ pub fn platform_of(asset: &str, tag: &str) -> Option<&'static str> {
         "linux-arm64" | "linux-aarch64" => "linux-arm64",
         "windows-x86-64-avx2" => "windows-avx2",
         "macos-arm64" => "macos-arm64",
+        "macos-x86-64-avx2" => "macos-avx2",
         _ => return None,
     })
 }
@@ -130,6 +131,8 @@ mod tests {
         assert_eq!(platform_of("ironrook-v1.2.1-linux-x86-64-avx512", "v1.2.1"), Some("linux-avx512"));
         assert_eq!(platform_of("ironrook-v1.2.1-windows-x86-64-avx2.exe", "v1.2.1"), Some("windows-avx2"));
         assert_eq!(platform_of("ironrook-v1.2.1-macos-arm64", "v1.2.1"), Some("macos-arm64"));
+        assert_eq!(platform_of("ironrook-v1.2.3-linux-arm64", "v1.2.3"), Some("linux-arm64"));
+        assert_eq!(platform_of("ironrook-v1.2.3-macos-x86-64-avx2", "v1.2.3"), Some("macos-avx2"));
         assert_eq!(platform_of("TF16-1024.nnue", "v1.2.1"), None);
         assert_eq!(platform_of("ironrook-v1.2.0-macos-arm64", "v1.2.1"), None);
     }
