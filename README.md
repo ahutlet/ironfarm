@@ -42,7 +42,7 @@ On the machine:
 | `ironfarm status` | what it is running, its rate, what is waiting to be sent |
 | `ironfarm limit --threads 6 --hours 22:00-08:00` | the most it may use (also `--on-battery pause`) |
 | `ironfarm pause --for 2h`, `ironfarm resume` | stop and start again (games in progress are finished first) |
-| `ironfarm ui` | the same in a browser page, on this computer only |
+| `ironfarm ui` | the same in a browser page, on this computer only (on a server it prints the SSH tunnel command to see it from your own computer) |
 | `ironfarm service install` | start with the computer (systemd, launchd or Task Scheduler) |
 | `ironfarm logs` | what it did and when |
 | `ironfarm update` | install the newest release from GitHub |

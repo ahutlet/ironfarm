@@ -190,9 +190,20 @@ pub fn logs(lines: usize, json: bool) -> Result<()> {
 }
 
 pub fn ui() -> Result<()> {
-    let url = format!("http://localhost:{}", super::local_ui::PORT);
-    if !sys::open_url(&url) {
-        println!("Open {url} in a browser (IronFarm must be running).");
+    let port = super::local_ui::PORT;
+    let url = format!("http://localhost:{port}");
+    // Over SSH, or on a Linux server with no desktop, there is no browser here:
+    // say how to reach the page through an SSH tunnel instead.
+    let ssh = std::env::var("SSH_CONNECTION").ok();
+    let headless = ssh.is_some() || (cfg!(target_os = "linux") && std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none());
+    if !headless && sys::open_url(&url) {
+        return Ok(());
+    }
+    println!("IronFarm's page on this machine is {url}: it answers only here (IronFarm must be running).");
+    if headless {
+        let host = ssh.as_deref().and_then(|s| s.split_whitespace().nth(2)).map(String::from).unwrap_or_else(sys::host_name);
+        let user = std::env::var("USER").unwrap_or_else(|_| "you".into());
+        println!("To see it from your own computer, open an SSH tunnel there:\n\n  ssh -N -L {port}:localhost:{port} {user}@{host}\n\nthen browse to {url} on that computer (Ctrl-C in the ssh window closes it).");
     }
     Ok(())
 }
