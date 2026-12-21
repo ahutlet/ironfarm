@@ -1,6 +1,6 @@
 [package]
 name = "ironfarm"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "Runs IronRook self-play datagen on many machines and collects the games in one place"
 license = "AGPL-3.0-or-later"
@@ -8,6 +8,7 @@ repository = "https://github.com/ahutlet/ironfarm"
 publish = false
 
 [dependencies]
+libc = "0.2"
 clap = { version = "4", features = ["derive", "wrap_help"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "process", "signal", "time", "net", "sync"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }

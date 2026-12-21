@@ -44,7 +44,9 @@ fn linux(action: ServiceAction, exe: &str) -> Result<()> {
             sh("systemctl", &["--user", "daemon-reload"])?;
             sh("systemctl", &["--user", "enable", "--now", UNIT])?;
             let user = std::env::var("USER").unwrap_or_default();
-            let linger = Command::new("loginctl").args(["enable-linger", &user]).status().is_ok_and(|s| s.success());
+            // Lingering keeps user services running without a login (servers).
+            let on = || sh("loginctl", &["show-user", &user, "-p", "Linger"]).is_ok_and(|o| o.trim() == "Linger=yes");
+            let linger = on() || (Command::new("loginctl").args(["enable-linger", &user]).output().is_ok_and(|o| o.status.success()) && on());
             println!("Installed: IronFarm runs now and whenever this computer starts.");
             if !linger {
                 println!("Note: to keep it running when you are logged out (servers), run: sudo loginctl enable-linger {user}");

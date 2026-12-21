@@ -14,6 +14,11 @@ use cli::Command;
 use client::commands;
 
 fn main() {
+    // Output piped into `head` and the like: stop quietly when the reader goes away.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let args = cli::Cli::parse();
     let rt = tokio::runtime::Runtime::new().expect("start the async runtime");
     let result = match args.command {

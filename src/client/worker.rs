@@ -417,7 +417,7 @@ impl Worker {
                 }
                 self.status.sent_today_bytes += whole as u64;
                 self.status.last_upload = Some(crate::server::db::now());
-                log(&format!("Sent {games} games of {run} ({}), confirmed", super::commands::size(whole as u64)));
+                log(&format!("Sent {games} game{} of {run} ({}), confirmed", if games == 1 { "" } else { "s" }, super::commands::size(whole as u64)));
             }
             sent.insert(run, done);
         }
@@ -455,9 +455,13 @@ fn last_rate(log_path: &Path) -> Option<f64> {
 fn low_priority(program: &Path, args: &[String]) -> Command {
     #[cfg(unix)]
     {
-        if Path::new("/usr/bin/nice").exists() || Path::new("/bin/nice").exists() {
+        // Lowered to niceness 10, unless already at least that low (the
+        // systemd service runs at Nice=10, and nice adds up).
+        let now: i32 = std::process::Command::new("nice").output().ok()
+            .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).unwrap_or(0);
+        if now < 10 && (Path::new("/usr/bin/nice").exists() || Path::new("/bin/nice").exists()) {
             let mut c = Command::new("nice");
-            c.arg("-n").arg("10").arg(program).args(args);
+            c.arg("-n").arg((10 - now).to_string()).arg(program).args(args);
             return c;
         }
     }

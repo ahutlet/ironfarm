@@ -973,7 +973,7 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "ironfarm"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -985,6 +985,7 @@ dependencies = [
  "futures-core",
  "hex",
  "hkdf",
+ "libc",
  "p256",
  "rand 0.9.5",
  "reqwest",
