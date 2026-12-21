@@ -201,7 +201,7 @@ async fn hello(State(app): State<Shared>, h: HeaderMap, Json(m): Json<Hello>) ->
                 Some((sha, bytes, url)) => Some(Job {
                     run: run.name.clone(),
                     nodes: run.nodes as u32,
-                    options: run.options.clone(),
+                    options: machine_options(&run.options, mid),
                     engine: EngineRef { version: run.engine_version.clone(), sha256: sha, bytes: bytes as u64, bench: run.bench as u64, url },
                     net: NetRef { name: net.0, sha256: run.net_sha.clone(), bytes: net.1 as u64, url: net.2 },
                 }),
@@ -225,6 +225,21 @@ struct UploadQuery {
     run: String,
     offset: u64,
     name: String,
+}
+
+/// Shards for `shard=auto`: each machine plays its own slice of IronRook's
+/// openings (`shard=i/n`, IronRook 1.2.3 and later), so no two machines play
+/// the same opening. Machines past SHARDS share slices (still far fewer copies).
+pub const SHARDS: i64 = 64;
+
+/// A run's options as one machine runs them: `shard=auto` becomes that
+/// machine's own `shard=i/SHARDS`.
+fn machine_options(options: &str, mid: i64) -> String {
+    options
+        .split_whitespace()
+        .map(|o| if o == "shard=auto" { format!("shard={}/{SHARDS}", (mid - 1).rem_euclid(SHARDS)) } else { o.to_string() })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 async fn upload(State(app): State<Shared>, h: HeaderMap, Query(q): Query<UploadQuery>, body: Bytes) -> Result<Response, ApiError> {
@@ -334,5 +349,15 @@ impl futures_core::Stream for ReceiverStream {
     type Item = std::io::Result<Bytes>;
     fn poll_next(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
         self.0.poll_recv(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shard_auto() {
+        assert_eq!(super::machine_options("nodes=5000 shard=auto unique_starts=1", 1), "nodes=5000 shard=0/64 unique_starts=1");
+        assert_eq!(super::machine_options("shard=auto", 66), "shard=1/64");
+        assert_eq!(super::machine_options("plausible=50", 7), "plausible=50");
     }
 }

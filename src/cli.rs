@@ -264,7 +264,7 @@ pub enum AdminRuns {
     /// List runs, newest first.
     List(Output),
     /// Start a new run; every machine switches to it after its current games.
-    #[command(after_help = "Example:\n  ironfarm admin runs new gen18 --engine v1.2.2 --net TF17-1024 --options \"unique_starts=1 plausible=50\"\n\nThe builds come from that IronRook release on GitHub and the net from its nets release; the farm\ndownloads them, measures the bench, then switches every machine over. `runs list` shows progress.")]
+    #[command(after_help = "Example:\n  ironfarm admin runs new gen18 --engine v1.2.2 --net TF17-1024 --options \"unique_starts=1 plausible=50\"\n\nThe builds come from that IronRook release on GitHub and the net from its nets release; the farm\ndownloads them, measures the bench, then switches every machine over. `runs list` shows progress.\n\nIn --options, shard=auto gives each machine its own slice of openings (IronRook 1.2.3 or later),\nso no two machines play the same opening.")]
     New {
         /// The run's name, e.g. gen18.
         name: String,
