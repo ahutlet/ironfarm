@@ -21,11 +21,33 @@ pub async fn serve() {
         .route("/api/local/status", get(status))
         .route("/api/local/pause", post(pause))
         .route("/api/local/resume", post(resume))
-        .route("/api/local/limits", post(limits));
+        .route("/api/local/limits", post(limits))
+        .layer(axum::middleware::from_fn(local_only));
     match tokio::net::TcpListener::bind(("127.0.0.1", PORT)).await {
         Ok(l) => { let _ = axum::serve(l, app).await; }
         Err(e) => log(&format!("Status page not available (port {PORT}: {e})")),
     }
+}
+
+/// Answers only requests addressed to this computer by name (localhost,
+/// 127.0.0.1, [::1]): a web page elsewhere that points its own domain at
+/// 127.0.0.1 ("DNS rebinding") cannot read or change anything here.
+async fn local_only(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let host = req.headers().get(axum::http::header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    if is_local_host(host) {
+        next.run(req).await
+    } else {
+        (StatusCode::FORBIDDEN, "IronFarm's status page answers only on this computer: open http://localhost:7979").into_response()
+    }
+}
+
+fn is_local_host(host: &str) -> bool {
+    let name = match host.rsplit_once(':') {
+        Some((h, port)) if port.chars().all(|c| c.is_ascii_digit()) => h,
+        _ => host,
+    };
+    matches!(name, "localhost" | "127.0.0.1" | "[::1]")
 }
 
 async fn status() -> Json<Value> {
@@ -91,4 +113,17 @@ async fn limits(Json(l): Json<LimitsReq>) -> Result<Json<Value>, (StatusCode, St
     cfg.save().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     log("Limits changed here from the status page");
     Ok(Json(json!({ "limits": cfg.limits })))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn local_hosts() {
+        for h in ["localhost:7979", "127.0.0.1:7979", "[::1]:7979", "localhost", "127.0.0.1:17979"] {
+            assert!(super::is_local_host(h), "{h}");
+        }
+        for h in ["evil.example:7979", "127.0.0.1.evil.example:7979", "", "localhost.evil:7979", "192.168.0.40:7979"] {
+            assert!(!super::is_local_host(h), "{h}");
+        }
+    }
 }

@@ -17,6 +17,8 @@
   .threads output { min-width: 5.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
   .hours { display: flex; gap: .6rem; align-items: center; margin: 0 0 .7rem 1.6rem; }
   .hours input { width: auto; }
+  /* Phones: the theme switch keeps its room; the "on this computer" tag goes. */
+  @media (max-width: 520px) { header.top .brand > span:last-child { display: none; } header.top #theme button { padding-inline: .55rem; } }
 </style>
 </head>
 <body>
@@ -126,7 +128,8 @@
       $("battery").checked = (d.limits?.on_battery || "pause") === "pause";
     }
     const now = new Date(), hourly = s.hourly && s.hourly.length === 24 ? s.hourly : [];
-    const pts = hourly.slice(0, now.getHours() + 1).map((y, h) => { const x = new Date(now); x.setHours(h, 0, 0, 0); return { x, y }; });
+    // Complete hours only (the hour in progress would show as a drop); just after midnight, the hour so far.
+    const pts = hourly.slice(0, Math.max(now.getHours(), 1)).map((y, h) => { const x = new Date(now); x.setHours(h, 0, 0, 0); return { x, y }; });
     F.lineChart($("chart"), pts, { height: 260, title: "Positions sent per hour today",
       xTicks: [0, 6, 12, 18].filter((h) => h <= now.getHours()).map((h) => { const x = new Date(now); x.setHours(h, 0, 0, 0); return { t: x, label: `${String(h).padStart(2, "0")}:00` }; }),
       xTip: (x) => `${String(x.getHours()).padStart(2, "0")}:00`, yTip: (y) => `${F.num(y)} positions` });
