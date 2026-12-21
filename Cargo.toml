@@ -1,6 +1,6 @@
 [package]
 name = "ironfarm"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 description = "Runs IronRook self-play datagen on many machines and collects the games in one place"
 license = "AGPL-3.0-or-later"
