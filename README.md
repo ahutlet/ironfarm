@@ -14,20 +14,21 @@ needs no open ports.
 
 ## Adding a machine
 
-The farm's owner makes a key on the dashboard (**Keys**) or with
-`ironfarm admin keys new <name>`, which prints these lines with the key and
-the farm's address filled in:
+IronRook's farm is at [farm.ironrook.dev](https://farm.ironrook.dev). Its
+owner makes a key on the dashboard (**Keys**) or with
+`ironfarm admin keys new <name>`, which prints these lines with the key
+filled in (another farm prints its own address):
 
 ```sh
 # Linux and macOS: installs ironfarm, joins, and starts it with the computer
-curl -fsSL https://farm.example.org/install.sh | sh -s -- join if_...
+curl -fsSL https://farm.ironrook.dev/install.sh | sh -s -- join if_...
 
 # Windows (PowerShell)
-irm https://farm.example.org/install.ps1 | iex; ironfarm join if_... --server https://farm.example.org; ironfarm service install
+irm https://farm.ironrook.dev/install.ps1 | iex; ironfarm join if_... --server https://farm.ironrook.dev; ironfarm service install
 
 # Docker
 docker run -d --name ironfarm --restart unless-stopped -e IRONFARM_KEY=if_... \
-  -e IRONFARM_SERVER=https://farm.example.org -v ironfarm:/data ghcr.io/ahutlet/ironfarm:1
+  -e IRONFARM_SERVER=https://farm.ironrook.dev -v ironfarm:/data ghcr.io/ahutlet/ironfarm:1
 ```
 
 The installers download the newest release from GitHub and check its SHA-256

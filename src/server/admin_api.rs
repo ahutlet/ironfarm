@@ -393,11 +393,12 @@ async fn rate(State(app): State<Shared>, h: HeaderMap, Query(q): Query<RateQ>) -
     admin(&app, &h)?;
     let hours = q.hours.unwrap_or(168).clamp(1, 24 * 90);
     let now = db::now();
-    let start = (now / 3600 - hours + 1) * 3600;
+    // Complete hours only: the hour in progress would show as a drop.
+    let start = (now / 3600 - hours) * 3600;
     let c = app.db.lock().unwrap();
-    let mut st = c.prepare("SELECT at / 3600, SUM(positions) FROM uploads WHERE at >= ?1 GROUP BY at / 3600")?;
+    let mut st = c.prepare("SELECT at / 3600, SUM(positions) FROM uploads WHERE at >= ?1 AND at < ?2 GROUP BY at / 3600")?;
     let mut by_hour = std::collections::HashMap::new();
-    for row in st.query_map([start], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+    for row in st.query_map([start, now / 3600 * 3600], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
         let (hr, p) = row?;
         by_hour.insert(hr, p);
     }
