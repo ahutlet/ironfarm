@@ -2,6 +2,7 @@
 //! dashboard and the admin API.
 
 mod admin_api;
+pub mod auth;
 pub mod db;
 mod web;
 
@@ -30,6 +31,10 @@ pub struct Config {
     pub public_url: String,
     #[serde(default = "default_poll")]
     pub poll_seconds: u64,
+    /// Cloudflare Turnstile on the login form: the widget's site key (public)…
+    pub turnstile_site_key: Option<String>,
+    /// …and its secret (better given as IRONFARM_TURNSTILE_SECRET).
+    pub turnstile_secret: Option<String>,
 }
 fn default_listen() -> String { "0.0.0.0:8080".into() }
 fn default_data() -> PathBuf { "data".into() }
@@ -61,12 +66,20 @@ pub async fn run(config_path: &str) -> Result<()> {
         println!("\nFirst start: the admin key is\n\n    {key}\n\nIt is shown only this once. Keep it safe: the dashboard and `ironfarm admin` need it.\n");
     }
     db::event(&conn, "info", "server started");
+    let users: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+    if users == 0 {
+        println!("No dashboard account yet: open the dashboard to create one (it asks for the admin key once).");
+    }
+    if cfg.turnstile_site_key.is_none() || (std::env::var("IRONFARM_TURNSTILE_SECRET").is_err() && cfg.turnstile_secret.is_none()) {
+        println!("Turnstile is off (set turnstile_site_key and IRONFARM_TURNSTILE_SECRET to turn it on).");
+    }
     let app = Arc::new(App { cfg: cfg.clone(), db: Mutex::new(conn), append: Mutex::new(()) });
     let router = Router::new()
         .route("/api/v1/hello", post(hello))
         .route("/api/v1/upload", post(upload).layer(DefaultBodyLimit::max(64 << 20)))
         .route("/api/v1/files/{sha}", get(file))
         .nest("/api/admin", admin_api::routes())
+        .nest("/api/auth", auth::routes())
         .merge(web::routes())
         .with_state(app);
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await.with_context(|| format!("listening on {}", cfg.listen))?;

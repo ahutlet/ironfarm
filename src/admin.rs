@@ -2,7 +2,7 @@
 //! The farm's address and the admin key are saved by `ironfarm admin login`
 //! (or come from IRONFARM_SERVER and IRONFARM_ADMIN_KEY).
 
-use crate::cli::{Admin, AdminBackups, AdminFiles, AdminKeys, AdminRuns};
+use crate::cli::{Admin, AdminBackups, AdminFiles, AdminKeys, AdminRuns, AdminUsers};
 use crate::client::commands::human;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -183,6 +183,31 @@ pub async fn run(cmd: Admin) -> Result<()> {
                 println!("Uploaded {name} ({kind}, {:.1} MB, sha256 {}).", v["bytes"].as_f64().unwrap_or(0.0) / 1e6, &s(&v["sha256"])[..12]);
             }
         },
+        Admin::Users(u) => match u {
+            AdminUsers::List(o) => {
+                let v = api.get("/users").await?;
+                if o.json { return print_json(&v); }
+                let mut rows = vec![vec!["USER".into(), "CREATED".into(), "LAST LOGIN".into()]];
+                for x in v.as_array().into_iter().flatten() {
+                    rows.push(vec![s(&x["name"]), when(&x["created"]), when(&x["last_login"])]);
+                }
+                if rows.len() == 1 { println!("No accounts yet: open the dashboard to create the first, or ironfarm admin users add <name>"); } else { table(rows); }
+            }
+            AdminUsers::Add { name } => {
+                let pw = ask_password(&format!("Password for {name}: "))?;
+                api.post("/users", json!({ "name": name, "password": pw })).await?;
+                println!("Account {name} added. It can log in to the dashboard now.");
+            }
+            AdminUsers::Passwd { name } => {
+                let pw = ask_password(&format!("New password for {name}: "))?;
+                api.post(&format!("/users/{name}/password"), json!({ "password": pw })).await?;
+                println!("Password changed for {name}; it is signed out everywhere.");
+            }
+            AdminUsers::Remove { name } => {
+                api.post(&format!("/users/{name}/remove"), json!({})).await?;
+                println!("Account {name} removed.");
+            }
+        },
         Admin::Backups(b) => match b {
             AdminBackups::Status(_) | AdminBackups::PushNow => {
                 println!("Backups to Hugging Face arrive in the next step of version 0.1.");
@@ -190,4 +215,17 @@ pub async fn run(cmd: Admin) -> Result<()> {
         },
     }
     Ok(())
+}
+
+/// Asks for a password twice without showing it (IRONFARM_PASSWORD for scripts).
+fn ask_password(prompt: &str) -> Result<String> {
+    if let Ok(p) = std::env::var("IRONFARM_PASSWORD") {
+        return Ok(p);
+    }
+    let a = rpassword::prompt_password(prompt)?;
+    let b = rpassword::prompt_password("Again: ")?;
+    if a != b {
+        bail!("the two passwords differ");
+    }
+    Ok(a)
 }

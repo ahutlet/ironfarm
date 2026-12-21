@@ -1,36 +1,79 @@
 // IronFarm dashboard: renders each tab from the admin API (/api/admin/...).
-// The admin key is kept in this browser's storage after logging in.
+// Logging in (username, password, Cloudflare Turnstile) gives a session cookie.
 (() => {
   const F = window.Farm, esc = F.esc, app = document.getElementById("app");
-  const KEY = "ironfarm-admin-key";
-  let key = localStorage.getItem(KEY);
-  let page = "", timer = null, lastRun = null;
+  let page = "", timer = null, lastRun = null, me = null;
 
   async function api(path, opts = {}) {
-    const headers = { authorization: `Bearer ${key}` };
+    const headers = { "x-ironfarm": "1" };
     if (opts.json !== undefined) { headers["content-type"] = "application/json"; opts.body = JSON.stringify(opts.json); }
-    const r = await fetch(`/api/admin${path}`, { method: opts.method || (opts.body ? "POST" : "GET"), headers, body: opts.body });
+    const r = await fetch(path.startsWith("/api/") ? path : `/api/admin${path}`, { method: opts.method || (opts.body ? "POST" : "GET"), headers, body: opts.body, credentials: "same-origin" });
     const v = await r.json().catch(() => ({}));
-    if (r.status === 401) { login("That admin key was not accepted."); throw new Error("not logged in"); }
+    if (r.status === 401 && !path.startsWith("/api/auth/")) { login("Your session ended; log in again."); throw new Error("not logged in"); }
     if (!r.ok) throw new Error(v.error || `The farm answered ${r.status}`);
     return v;
   }
 
-  // ---------- login
-  function login(msg = "") {
+  // ---------- login, and creating the first account
+  let authCfg = null, turnstileToken = "";
+  async function loadTurnstile(host) {
+    turnstileToken = "";
+    if (!authCfg.turnstile_site_key) return;
+    if (!window.turnstile) {
+      await new Promise((ok, fail) => {
+        const sc = document.createElement("script");
+        sc.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+        sc.onload = ok; sc.onerror = () => fail(new Error("could not load the security check"));
+        document.head.appendChild(sc);
+      });
+    }
+    window.turnstile.render(host, { sitekey: authCfg.turnstile_site_key, theme: document.documentElement.dataset.theme === "light" ? "light" : "dark",
+      callback: (t) => (turnstileToken = t), "expired-callback": () => (turnstileToken = ""), "error-callback": () => (turnstileToken = "") });
+  }
+  function screen(html) {
     clearInterval(timer);
     document.getElementById("tabs").hidden = true;
     document.getElementById("foot").hidden = true;
-    app.innerHTML = `<section class="card login">
-      <h1>IronFarm</h1>
-      <p class="muted">Enter the admin key. It was shown once when the server first started.</p>
-      <form id="login-form"><label class="field"><span>Admin key</span><input id="key" type="password" autocomplete="current-password" placeholder="ifa_…" required></label>
-      <button class="btn primary">Log in</button><div class="error">${esc(msg)}</div></form></section>`;
-    document.getElementById("login-form").onsubmit = async (e) => {
+    app.innerHTML = `<section class="card login">${html}</section>`;
+  }
+  async function login(msg = "") {
+    authCfg = authCfg || (await (await fetch("/api/auth/config")).json());
+    if (!authCfg.has_users) return setup();
+    screen(`<h1>IronFarm</h1><p class="muted">Log in to manage the farm.</p>
+      <form id="login-form">
+        <label class="field"><span>Username</span><input name="username" autocomplete="username" required></label>
+        <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label>
+        <div id="ts" style="margin:.2rem 0 .9rem"></div>
+        <button class="btn primary">Log in</button><div class="error" id="err">${esc(msg)}</div></form>`);
+    const f = document.getElementById("login-form");
+    loadTurnstile(document.getElementById("ts")).catch((e) => (document.getElementById("err").textContent = e.message));
+    f.onsubmit = async (e) => {
       e.preventDefault();
-      key = document.getElementById("key").value.trim();
-      try { await api("/status"); localStorage.setItem(KEY, key); start(); }
-      catch (err) { if (err.message !== "not logged in") login(err.message); }
+      const r = await fetch("/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
+        body: JSON.stringify({ username: f.username.value.trim(), password: f.password.value, turnstile: turnstileToken }) });
+      const v = await r.json().catch(() => ({}));
+      if (r.ok) { me = v.username; start(); return; }
+      document.getElementById("err").textContent = v.error || `The farm answered ${r.status}`;
+      f.password.value = "";
+      if (window.turnstile) { window.turnstile.reset(); turnstileToken = ""; }
+    };
+  }
+  function setup() {
+    screen(`<h1>Create your account</h1><p class="muted">This farm has no account yet. Give the admin key (shown once when the server first started) and choose a username and password. This works only once.</p>
+      <form id="setup-form">
+        <label class="field"><span>Admin key</span><input name="key" type="password" autocomplete="off" placeholder="ifa_…" required></label>
+        <label class="field"><span>Username</span><input name="username" autocomplete="username" required pattern="[A-Za-z0-9._-]{2,32}"></label>
+        <label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" required minlength="${authCfg.min_password}"><div class="hint">At least ${authCfg.min_password} characters.</div></label>
+        <label class="field"><span>Password again</span><input name="again" type="password" autocomplete="new-password" required></label>
+        <button class="btn primary">Create account</button><div class="error" id="err"></div></form>`);
+    const f = document.getElementById("setup-form");
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      if (f.password.value !== f.again.value) { document.getElementById("err").textContent = "The two passwords differ."; return; }
+      const r = await fetch("/api/auth/setup", { method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
+        body: JSON.stringify({ admin_key: f.key.value.trim(), username: f.username.value.trim(), password: f.password.value }) });
+      const v = await r.json().catch(() => ({}));
+      if (r.ok) { authCfg.has_users = true; me = v.username; start(); } else document.getElementById("err").textContent = v.error || `The farm answered ${r.status}`;
     };
   }
 
@@ -254,12 +297,30 @@
           <div class="seg" data-group="theme">${[["system", "Match system"], ["dark", "Dark"], ["light", "Light"]].map(([v, l]) => `<button type="button" aria-pressed="${t === v}" data-val="${v}">${l}</button>`).join("")}</div>
           <p class="muted small" style="margin:.4rem 0 0">Kept in this browser.</p></section>
         <section class="card"><div class="card-head"><h2>This farm</h2></div>
-          <dl class="kv"><dt>Server</dt><dd>IronFarm ${esc(s.version)}</dd><dt>Address</dt><dd class="mono">${esc(location.origin)}</dd></dl>
-          <div class="btn-row" style="margin-top:1rem"><button class="btn danger small" id="logout">Log out of this browser</button></div></section>
+          <dl class="kv"><dt>Server</dt><dd>IronFarm ${esc(s.version)}</dd><dt>Address</dt><dd class="mono">${esc(location.origin)}</dd><dt>Logged in as</dt><dd>${esc(me || "?")}</dd></dl>
+          <div class="btn-row" style="margin-top:1rem"><button class="btn danger small" id="logout">Log out</button></div></section>
+        <section class="card"><div class="card-head"><h2>Change password</h2></div>
+          <form id="pw-form">
+            <label class="field"><span>Current password</span><input name="current" type="password" autocomplete="current-password" required></label>
+            <label class="field"><span>New password</span><input name="new" type="password" autocomplete="new-password" required minlength="10"></label>
+            <label class="field"><span>New password again</span><input name="again" type="password" autocomplete="new-password" required></label>
+            <div class="btn-row"><button class="btn">Change password</button><span class="muted small" id="pw-msg" style="align-self:center"></span></div></form></section>
       </div>`;
     app.querySelector('[data-group="theme"]').addEventListener("segchange", (e) => F.setTheme(e.detail));
-    document.getElementById("logout").onclick = () => { localStorage.removeItem(KEY); key = null; login(); };
+    document.getElementById("logout").onclick = async () => { await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }); me = null; login("Logged out."); };
+    const pf = document.getElementById("pw-form");
+    pf.onsubmit = async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById("pw-msg");
+      if (pf.new.value !== pf.again.value) { msg.textContent = "The two new passwords differ."; return; }
+      try { await api("/api/auth/password", { json: { current: pf.current.value, new: pf.new.value } }); msg.textContent = "Changed."; pf.reset(); }
+      catch (err) { msg.textContent = err.message; }
+    };
   }
 
-  if (key) start(); else login();
+  // A session cookie may still be valid: ask who we are, else show the login.
+  (async () => {
+    const r = await fetch("/api/auth/me", { headers: { "x-ironfarm": "1" }, credentials: "same-origin" });
+    if (r.ok) { me = (await r.json()).username; start(); } else login();
+  })();
 })();

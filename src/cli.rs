@@ -26,7 +26,7 @@ On a machine that makes data:
   leave     Stop, disconnect from the farm and forget the key
 
 For the farm's owner:
-  admin     Manage the farm: machines, runs, keys, backups
+  admin     Manage the farm: machines, runs, keys, files, users, backups
   server    Run the farm server
 
 Every command has its own help: ironfarm <command> --help
@@ -212,6 +212,23 @@ pub enum Admin {
     /// Backups to Hugging Face: what is waiting, recent pushes, push now.
     #[command(subcommand)]
     Backups(AdminBackups),
+    /// Dashboard accounts: list, add, reset a password, remove.
+    #[command(subcommand)]
+    Users(AdminUsers),
+}
+
+#[derive(Subcommand)]
+pub enum AdminUsers {
+    /// List the dashboard's accounts.
+    List(Output),
+    /// Add an account (asks for its password).
+    #[command(after_help = "Example:\n  ironfarm admin users add alex")]
+    Add { name: String },
+    /// Set a new password for an account (asks for it) and sign it out everywhere.
+    #[command(after_help = "For a forgotten password: this works with the admin key.\n\nExample:\n  ironfarm admin users passwd alex")]
+    Passwd { name: String },
+    /// Remove an account.
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]

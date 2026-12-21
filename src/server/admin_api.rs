@@ -1,7 +1,7 @@
 //! `/api/admin/...`: what the dashboard and `ironfarm admin` use. Every route
 //! needs the admin key.
 
-use super::{ApiError, Shared, bad, bearer, db};
+use super::{ApiError, Shared, bad, db};
 use crate::proto::{self, Hello};
 use axum::{
     Json, Router,
@@ -31,11 +31,13 @@ pub fn routes() -> Router<Shared> {
         .route("/files", get(files).post(add_file).layer(DefaultBodyLimit::max(1 << 30)))
         .route("/rate", get(rate))
         .route("/events", get(events))
+        .route("/users", get(super::auth::users).post(super::auth::add_user))
+        .route("/users/{name}/password", post(super::auth::set_password))
+        .route("/users/{name}/remove", post(super::auth::remove_user))
 }
 
 fn admin(app: &super::App, h: &HeaderMap) -> Result<(), ApiError> {
-    let key = bearer(h).ok_or(ApiError(StatusCode::UNAUTHORIZED, "no admin key".into()))?;
-    if db::is_admin(&app.db.lock().unwrap(), &key) { Ok(()) } else { Err(ApiError(StatusCode::UNAUTHORIZED, "wrong admin key".into())) }
+    super::auth::check(app, h).map(|_| ())
 }
 
 /// Each machine with its derived status, rate over the last hour and today's positions.
