@@ -205,10 +205,14 @@ footer.foot { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(-
 
 /* phones: tabs become one scrollable row under the brand; minor columns drop out */
 @media (max-width: 760px) {
-  header.top { flex-wrap: wrap; gap: .8rem; }
+  /* the tabs fold into a menu behind the ☰ button */
+  header.top { position: relative; }
   .brand { margin-right: auto; }
-  nav.tabs { order: 3; width: 100%; flex-wrap: nowrap; overflow-x: auto; margin: 0 -.2rem; -webkit-overflow-scrolling: touch; }
-  nav.tabs a { flex: none; }
+  header.top .menu-btn { display: inline-flex; }
+  nav.tabs { display: none; position: absolute; top: calc(100% - .4rem); left: 0; right: 0; z-index: 50; flex-direction: column; gap: 0;
+             padding: .4rem; margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 18px 40px #0006; }
+  header.top.open nav.tabs:not([hidden]) { display: flex; }
+  nav.tabs a { padding: .8rem .9rem; border-radius: 8px; font-size: 1rem; }
   .hide-sm { display: none; }
   .mbar .track { display: none; }
   td:first-child { white-space: nowrap; }
@@ -225,3 +229,16 @@ footer.foot { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(-
 .error { color: var(--loss); font-size: .88rem; margin-top: .4rem; }
 .empty { color: var(--muted); padding: 1.4rem 0; text-align: center; }
 .radio { display: flex; align-items: center; gap: .5rem; font-size: .9rem; color: var(--ink); margin-bottom: .5rem; cursor: pointer; }
+
+/* the ☰ menu button (shown on phones only) */
+.menu-btn { display: none; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; cursor: pointer;
+            color: var(--ink); background: var(--card2); border: 1px solid var(--line); border-radius: 10px; }
+.menu-btn[hidden] { display: none !important; }
+.menu-btn span, .menu-btn span::before, .menu-btn span::after { display: block; width: 20px; height: 2px; border-radius: 2px; background: currentColor; transition: transform .2s, background .2s; }
+.menu-btn span { position: relative; }
+.menu-btn span::before, .menu-btn span::after { content: ""; position: absolute; left: 0; }
+.menu-btn span::before { top: -6px; }
+.menu-btn span::after { top: 6px; }
+header.top.open .menu-btn span { background: transparent; }
+header.top.open .menu-btn span::before { transform: translateY(6px) rotate(45deg); }
+header.top.open .menu-btn span::after { transform: translateY(-6px) rotate(-45deg); }

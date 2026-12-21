@@ -33,6 +33,7 @@
   function screen(html) {
     clearInterval(timer);
     document.getElementById("tabs").hidden = true;
+    document.getElementById("menu-btn").hidden = true;
     document.getElementById("foot").hidden = true;
     app.innerHTML = `<section class="card login">${html}</section>`;
   }
@@ -82,11 +83,20 @@
   function start() {
     swReg().catch(() => {});
     document.getElementById("tabs").hidden = false;
+    document.getElementById("menu-btn").hidden = false;
     document.getElementById("foot").hidden = false;
     window.onhashchange = show;
     show();
   }
+  // Phones: the ☰ button opens the tabs; choosing one (or tapping elsewhere) closes them.
+  const header = document.querySelector("header.top"), menuBtn = document.getElementById("menu-btn");
+  const setMenu = (open) => { header.classList.toggle("open", open); menuBtn.setAttribute("aria-expanded", open); };
+  menuBtn.onclick = (e) => { e.stopPropagation(); setMenu(!header.classList.contains("open")); };
+  document.addEventListener("click", (e) => { if (!header.contains(e.target)) setMenu(false); });
+  document.getElementById("tabs").addEventListener("click", (e) => { if (e.target.closest("a")) setMenu(false); });
+
   function show() {
+    setMenu(false);
     page = (location.hash || "#overview").slice(1);
     if (!PAGES[page]) page = "overview";
     document.querySelectorAll("#tabs a").forEach((a) => a.setAttribute("aria-current", a.hash === `#${page}` ? "page" : "false"));
