@@ -4,16 +4,24 @@
 //! `ironfarm server` (the farm itself).
 
 mod cli;
+mod proto;
+mod server;
 
 use clap::Parser;
+use cli::Command;
 
 fn main() {
     let args = cli::Cli::parse();
-    let code = match args.command {
+    let rt = tokio::runtime::Runtime::new().expect("start the async runtime");
+    let result = match args.command {
+        Command::Server(s) => rt.block_on(server::run(&s.config)),
         cmd => {
             eprintln!("ironfarm {}: `{}` is not built yet (version 0.1 is in progress).", env!("CARGO_PKG_VERSION"), cmd.name());
-            2
+            std::process::exit(2);
         }
     };
-    std::process::exit(code);
+    if let Err(e) = result {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
 }

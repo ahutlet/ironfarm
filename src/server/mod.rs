@@ -1,0 +1,281 @@
+//! `ironfarm server`: receives games from the machines, keeps them, serves the
+//! dashboard and the admin API.
+
+mod admin_api;
+pub mod db;
+mod web;
+
+use crate::proto::{self, EngineRef, Hello, HelloReply, Job, NetRef, UploadReply};
+use anyhow::{Context, Result};
+use axum::{
+    Json, Router,
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
+use std::{collections::BTreeMap, path::PathBuf, sync::{Arc, Mutex}};
+
+#[derive(Deserialize, Clone)]
+pub struct Config {
+    #[serde(default = "default_listen")]
+    pub listen: String,
+    #[serde(default = "default_data")]
+    pub data_dir: PathBuf,
+    /// The farm's address as machines reach it (shown in install lines).
+    #[serde(default = "default_url")]
+    pub public_url: String,
+    #[serde(default = "default_poll")]
+    pub poll_seconds: u64,
+}
+fn default_listen() -> String { "0.0.0.0:8080".into() }
+fn default_data() -> PathBuf { "data".into() }
+fn default_url() -> String { "https://farm.ironrook.dev".into() }
+fn default_poll() -> u64 { 60 }
+
+pub struct App {
+    pub cfg: Config,
+    pub db: Mutex<Connection>,
+    /// Serialises appends, so two uploads never interleave in one file.
+    pub append: Mutex<()>,
+}
+pub type Shared = Arc<App>;
+
+pub async fn run(config_path: &str) -> Result<()> {
+    let cfg: Config = match std::fs::read_to_string(config_path) {
+        Ok(s) => toml::from_str(&s).with_context(|| format!("reading {config_path}"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("No {config_path}: using defaults (data in ./data, listening on 0.0.0.0:8080).");
+            toml::from_str("")?
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {config_path}")),
+    };
+    for d in ["files", "runs"] {
+        std::fs::create_dir_all(cfg.data_dir.join(d))?;
+    }
+    let conn = db::open(&cfg.data_dir.join("ironfarm.db"))?;
+    if let Some(key) = db::ensure_admin(&conn)? {
+        println!("\nFirst start: the admin key is\n\n    {key}\n\nIt is shown only this once. Keep it safe: the dashboard and `ironfarm admin` need it.\n");
+    }
+    db::event(&conn, "info", "server started");
+    let app = Arc::new(App { cfg: cfg.clone(), db: Mutex::new(conn), append: Mutex::new(()) });
+    let router = Router::new()
+        .route("/api/v1/hello", post(hello))
+        .route("/api/v1/upload", post(upload).layer(DefaultBodyLimit::max(64 << 20)))
+        .route("/api/v1/files/{sha}", get(file))
+        .nest("/api/admin", admin_api::routes())
+        .merge(web::routes())
+        .with_state(app);
+    let listener = tokio::net::TcpListener::bind(&cfg.listen).await.with_context(|| format!("listening on {}", cfg.listen))?;
+    println!("IronFarm server {} listening on {}", env!("CARGO_PKG_VERSION"), cfg.listen);
+    axum::serve(listener, router).with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; }).await?;
+    Ok(())
+}
+
+/// An error answered as JSON: {"error": "..."}.
+pub struct ApiError(pub StatusCode, pub String);
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(serde_json::json!({ "error": self.1 }))).into_response()
+    }
+}
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self { ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) }
+}
+impl From<rusqlite::Error> for ApiError {
+    fn from(e: rusqlite::Error) -> Self { ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()) }
+}
+pub fn bad(msg: impl Into<String>) -> ApiError { ApiError(StatusCode::BAD_REQUEST, msg.into()) }
+
+pub fn bearer(h: &HeaderMap) -> Option<String> {
+    h.get("authorization")?.to_str().ok()?.strip_prefix("Bearer ").map(|s| s.trim().to_string())
+}
+
+fn machine_auth(app: &App, h: &HeaderMap) -> Result<(i64, String), ApiError> {
+    let key = bearer(h).ok_or(ApiError(StatusCode::UNAUTHORIZED, "no key".into()))?;
+    db::machine_key(&app.db.lock().unwrap(), &key).ok_or(ApiError(StatusCode::UNAUTHORIZED, "unknown or revoked key".into()))
+}
+
+fn machine_id(c: &Connection, key_id: i64, name: &str) -> Result<Option<i64>, ApiError> {
+    Ok(c.query_row("SELECT id FROM machines WHERE key_id = ?1 AND name = ?2", params![key_id, name], |r| r.get(0)).optional()?)
+}
+
+async fn hello(State(app): State<Shared>, h: HeaderMap, Json(m): Json<Hello>) -> Result<Json<HelloReply>, ApiError> {
+    let (key_id, key_name) = machine_auth(&app, &h)?;
+    let name = if m.name.trim().is_empty() { key_name } else { m.name.trim().to_string() };
+    if name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+        return Err(bad("machine names may use letters, digits, '-', '_' and '.' (64 at most)"));
+    }
+    let c = app.db.lock().unwrap();
+    let now = db::now();
+    let hello_json = serde_json::to_string(&m).unwrap_or_default();
+    let mid = match machine_id(&c, key_id, &name)? {
+        Some(id) => {
+            c.execute("UPDATE machines SET hello = ?1, last_seen = ?2 WHERE id = ?3", params![hello_json, now, id])?;
+            id
+        }
+        None => {
+            c.execute(
+                "INSERT INTO machines (key_id, name, hello, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?4)",
+                params![key_id, name, hello_json, now],
+            )?;
+            let id = c.last_insert_rowid();
+            db::event(&c, "info", &format!("{name} joined the farm"));
+            id
+        }
+    };
+    let paused: bool = c.query_row("SELECT paused FROM machines WHERE id = ?1", [mid], |r| r.get(0))?;
+    let mut sent = BTreeMap::new();
+    let mut st = c.prepare("SELECT runs.name, sent.bytes FROM sent JOIN runs ON runs.id = sent.run_id WHERE sent.machine_id = ?1")?;
+    for row in st.query_map([mid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+        let (run, bytes) = row?;
+        sent.insert(run, bytes as u64);
+    }
+    let mut message = None;
+    let job = match db::active_run(&c) {
+        Some(run) if run.state == "active" && !paused => {
+            let plats = proto::platforms(&m.os, &m.arch, &m.flags);
+            let engine = plats.iter().find_map(|p| {
+                c.query_row(
+                    "SELECT sha256, bytes FROM files WHERE kind = 'engine' AND version = ?1 AND platform = ?2",
+                    params![run.engine_version, p],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+                )
+                .optional()
+                .ok()
+                .flatten()
+            });
+            let net = c.query_row("SELECT name, bytes FROM files WHERE sha256 = ?1", [&run.net_sha], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            match engine {
+                Some((sha, bytes)) => Some(Job {
+                    run: run.name.clone(),
+                    nodes: run.nodes as u32,
+                    options: run.options.clone(),
+                    engine: EngineRef { version: run.engine_version.clone(), sha256: sha, bytes: bytes as u64, bench: run.bench as u64 },
+                    net: NetRef { name: net.0, sha256: run.net_sha.clone(), bytes: net.1 as u64 },
+                }),
+                None => {
+                    message = Some(format!(
+                        "no IronRook {} build for this machine ({} {}, needs one of: {})",
+                        run.engine_version, m.os, m.arch, if plats.is_empty() { "none supported".into() } else { plats.join(", ") }
+                    ));
+                    None
+                }
+            }
+        }
+        Some(_) if paused => { message = Some("paused by the farm's owner".into()); None }
+        _ => None,
+    };
+    Ok(Json(HelloReply { machine: name, poll_seconds: app.cfg.poll_seconds, job, sent, message }))
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    run: String,
+    offset: u64,
+    name: String,
+}
+
+async fn upload(State(app): State<Shared>, h: HeaderMap, Query(q): Query<UploadQuery>, body: Bytes) -> Result<Response, ApiError> {
+    let (key_id, _) = machine_auth(&app, &h)?;
+    let want = h.get("x-sha256").and_then(|v| v.to_str().ok()).ok_or_else(|| bad("missing X-Sha256"))?.to_ascii_lowercase();
+    if proto::sha256_hex(&body) != want {
+        return Err(bad("checksum does not match the data"));
+    }
+    let (whole, games) = proto::whole_games(&body);
+    if whole != body.len() || games == 0 {
+        return Err(bad("the data must be whole games"));
+    }
+    let positions = proto::positions_in(&body);
+    let app2 = app.clone();
+    tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
+        let _guard = app2.append.lock().unwrap();
+        let (run_id, mid) = {
+            let c = app2.db.lock().unwrap();
+            let run_id = db::run_id(&c, &q.run).ok_or_else(|| bad(format!("no run named {}", q.run)))?;
+            let mid = machine_id(&c, key_id, &q.name)?.ok_or_else(|| bad("say hello first"))?;
+            (run_id, mid)
+        };
+        let dir = app2.cfg.data_dir.join("runs").join(&q.run);
+        std::fs::create_dir_all(&dir).map_err(anyhow::Error::from)?;
+        let path = dir.join(format!("{mid}.games"));
+        // The file is the truth (it survives a crash between write and database update).
+        let have = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if q.offset != have {
+            return Ok((StatusCode::CONFLICT, Json(UploadReply { run: q.run, size: have })).into_response());
+        }
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(anyhow::Error::from)?;
+            f.write_all(&body).map_err(anyhow::Error::from)?;
+            f.sync_data().map_err(anyhow::Error::from)?;
+        }
+        let size = have + body.len() as u64;
+        let c = app2.db.lock().unwrap();
+        let now = db::now();
+        c.execute(
+            "INSERT INTO sent (run_id, machine_id, bytes, games, positions) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (run_id, machine_id) DO UPDATE SET bytes = ?3, games = games + ?4, positions = positions + ?5",
+            params![run_id, mid, size as i64, games as i64, positions as i64],
+        )?;
+        c.execute(
+            "INSERT INTO uploads (run_id, machine_id, at, bytes, games, positions) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![run_id, mid, now, body.len() as i64, games as i64, positions as i64],
+        )?;
+        c.execute("UPDATE machines SET last_upload = ?1 WHERE id = ?2", params![now, mid])?;
+        Ok(Json(UploadReply { run: q.run, size }).into_response())
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+async fn file(State(app): State<Shared>, h: HeaderMap, Path(sha): Path<String>) -> Result<Response, ApiError> {
+    machine_auth(&app, &h)?;
+    if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(bad("not a file id"));
+    }
+    let path = app.cfg.data_dir.join("files").join(&sha);
+    let f = tokio::fs::File::open(&path).await.map_err(|_| ApiError(StatusCode::NOT_FOUND, "no such file".into()))?;
+    let len = f.metadata().await.map_err(anyhow::Error::from)?.len();
+    let stream = tokio_util_stream(f);
+    Ok(([("content-length", len.to_string()), ("content-type", "application/octet-stream".into())], Body::from_stream(stream)).into_response())
+}
+
+/// A file as a stream of chunks, without pulling in tokio-util.
+fn tokio_util_stream(mut f: tokio::fs::File) -> impl futures_core::Stream<Item = std::io::Result<Bytes>> {
+    async_stream(move |tx| async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            match f.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => { if tx.send(Ok(Bytes::copy_from_slice(&buf[..n]))).await.is_err() { break; } }
+                Err(e) => { let _ = tx.send(Err(e)).await; break; }
+            }
+        }
+    })
+}
+
+/// A tiny channel-backed stream.
+fn async_stream<F, Fut>(f: F) -> impl futures_core::Stream<Item = std::io::Result<Bytes>>
+where
+    F: FnOnce(tokio::sync::mpsc::Sender<std::io::Result<Bytes>>) -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    tokio::spawn(f(tx));
+    ReceiverStream(rx)
+}
+
+struct ReceiverStream(tokio::sync::mpsc::Receiver<std::io::Result<Bytes>>);
+impl futures_core::Stream for ReceiverStream {
+    type Item = std::io::Result<Bytes>;
+    fn poll_next(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}
