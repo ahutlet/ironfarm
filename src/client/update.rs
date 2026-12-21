@@ -24,7 +24,8 @@ fn newer(a: &str, b: &str) -> bool {
 }
 
 pub async fn run() -> Result<()> {
-    if std::path::Path::new("/.dockerenv").exists() {
+    // In IronFarm's own image (which sets IRONFARM_DATA=/data), update by pulling it.
+    if std::path::Path::new("/.dockerenv").exists() && std::env::var("IRONFARM_DATA").as_deref() == Ok("/data") {
         println!("This copy runs in Docker: update it by pulling the image again:\n  docker pull ghcr.io/ahutlet/ironfarm:1 && docker restart ironfarm");
         return Ok(());
     }
