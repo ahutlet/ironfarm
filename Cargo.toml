@@ -24,6 +24,10 @@ anyhow = "1"
 futures-core = "0.3"
 argon2 = "0.5"
 rpassword = "7"
+p256 = { version = "0.13", features = ["ecdh", "ecdsa"] }
+aes-gcm = "0.10"
+hkdf = "0.12"
+base64 = "0.22"
 
 [profile.release]
 opt-level = 3

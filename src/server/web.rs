@@ -15,4 +15,9 @@ pub fn routes() -> Router<Shared> {
         .route("/farm.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../../web/farm.css")) }))
         .route("/rook.png", get(|| async { asset("image/png", include_bytes!("../../web/rook.png")) }))
         .route("/fonts/montserrat.woff2", get(|| async { asset("font/woff2", include_bytes!("../../web/fonts/montserrat-latin.woff2")) }))
+        .route("/manifest.webmanifest", get(|| async { asset("application/manifest+json", include_bytes!("../../web/manifest.webmanifest")) }))
+        .route("/sw.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../../web/sw.js")) }))
+        .route("/icon-192.png", get(|| async { asset("image/png", include_bytes!("../../web/icon-192.png")) }))
+        .route("/icon-512.png", get(|| async { asset("image/png", include_bytes!("../../web/icon-512.png")) }))
+        .route("/apple-touch-icon.png", get(|| async { asset("image/png", include_bytes!("../../web/apple-touch-icon.png")) }))
 }

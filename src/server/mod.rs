@@ -3,6 +3,7 @@
 
 mod admin_api;
 pub mod auth;
+pub mod push;
 pub mod db;
 mod web;
 
@@ -73,7 +74,9 @@ pub async fn run(config_path: &str) -> Result<()> {
     if cfg.turnstile_site_key.is_none() || (std::env::var("IRONFARM_TURNSTILE_SECRET").is_err() && cfg.turnstile_secret.is_none()) {
         println!("Turnstile is off (set turnstile_site_key and IRONFARM_TURNSTILE_SECRET to turn it on).");
     }
+    push::vapid_key(&conn)?;
     let app = Arc::new(App { cfg: cfg.clone(), db: Mutex::new(conn), append: Mutex::new(()) });
+    tokio::spawn(push::watch(app.clone()));
     let router = Router::new()
         .route("/api/v1/hello", post(hello))
         .route("/api/v1/upload", post(upload).layer(DefaultBodyLimit::max(64 << 20)))

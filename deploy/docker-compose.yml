@@ -13,6 +13,7 @@ services:
     volumes:
       - ./data:/data
       - ./ironfarm.toml:/etc/ironfarm/ironfarm.toml:ro
+      - /etc/localtime:/etc/localtime:ro      # the daily summary uses the host's time zone
     environment:
       IRONFARM_TURNSTILE_SECRET: ${IRONFARM_TURNSTILE_SECRET:-}
       HF_TOKEN: ${HF_TOKEN:-}

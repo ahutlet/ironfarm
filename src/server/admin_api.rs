@@ -34,6 +34,7 @@ pub fn routes() -> Router<Shared> {
         .route("/users", get(super::auth::users).post(super::auth::add_user))
         .route("/users/{name}/password", post(super::auth::set_password))
         .route("/users/{name}/remove", post(super::auth::remove_user))
+        .merge(super::push::routes())
 }
 
 fn admin(app: &super::App, h: &HeaderMap) -> Result<(), ApiError> {
@@ -328,4 +329,9 @@ async fn events(State(app): State<Shared>, h: HeaderMap) -> Result<Json<Value>, 
     let mut st = c.prepare("SELECT at, level, text FROM events ORDER BY id DESC LIMIT 100")?;
     let rows = st.query_map([], |r| Ok(json!({ "at": r.get::<_, i64>(0)?, "level": r.get::<_, String>(1)?, "text": r.get::<_, String>(2)? })))?;
     Ok(Json(Value::Array(rows.collect::<Result<_, _>>()?)))
+}
+
+/// The machine list with derived statuses, for the notification watcher.
+pub fn machine_list_pub(c: &rusqlite::Connection) -> Result<Vec<Value>, ApiError> {
+    machine_list(c)
 }

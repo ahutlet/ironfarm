@@ -80,6 +80,7 @@
   // ---------- router
   const PAGES = { overview, runs, machines, keys, backups, settings };
   function start() {
+    swReg().catch(() => {});
     document.getElementById("tabs").hidden = false;
     document.getElementById("foot").hidden = false;
     window.onhashchange = show;
@@ -287,15 +288,48 @@
       </div>`;
   }
 
-  // ---------- settings
+  // ---------- settings (theme, notifications, account)
+  const b64ToBytes = (b64) => { const s = atob(b64.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((b64.length + 3) % 4)); return Uint8Array.from(s, (c) => c.charCodeAt(0)); };
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  function deviceLabel() {
+    const ua = navigator.userAgent;
+    const what = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) || isIOS ? "iPad" : /Android/.test(ua) ? "Android phone" : /Windows/.test(ua) ? "Windows PC" : /Mac/.test(ua) ? "Mac" : "Linux PC";
+    const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "browser";
+    return `${what}, ${browser}`;
+  }
+  async function swReg() { return "serviceWorker" in navigator ? navigator.serviceWorker.register("/sw.js") : null; }
+
   async function settings() {
-    const s = await api("/status");
+    const [s, devs] = await Promise.all([api("/status"), api("/push/devices").catch(() => [])]);
     const t = F.theme();
+    const canPush = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+    const reg = canPush ? await swReg() : null;
+    const sub = reg ? await reg.pushManager.getSubscription() : null;
+    const mine = sub && devs.find((d) => d.endpoint === sub.endpoint);
+    const devRows = devs.map((d) => `<tr><td>${esc(d.label)}${sub && d.endpoint === sub.endpoint ? ` <span class="muted small">(this one)</span>` : ""}</td>
+      <td class="hide-sm">${d.daily ? "Alerts + daily summary" : "Alerts only"}</td><td class="hide-sm">${F.date(d.created)}</td><td>${d.last_ok ? esc(F.ago(d.last_ok)) : `<span class="muted">nothing yet</span>`}</td>
+      <td><button class="btn quiet small" data-unsub="${d.id}">Remove</button></td></tr>`).join("");
+    let pushBody;
+    if (!canPush && isIOS && !standalone) {
+      pushBody = `<p class="muted">On iPhone, notifications work from the app on your Home Screen: tap <b>Share</b>, then <b>Add to Home Screen</b>, open IronFarm from there, and come back to this page.</p>`;
+    } else if (!canPush) {
+      pushBody = `<p class="muted">This browser cannot receive notifications.</p>`;
+    } else if (Notification.permission === "denied") {
+      pushBody = `<p class="muted">Notifications are blocked for this site in this browser's settings. Allow them there, then reload.</p>`;
+    } else {
+      pushBody = `<p class="muted small" style="margin:0 0 .8rem">Machines going quiet or offline (and coming back), the disk getting full, failed backups.</p>
+        <label class="radio"><input type="checkbox" id="daily" ${!mine || mine.daily ? "checked" : ""}> Also a short summary every morning at 08:00</label>
+        <div class="btn-row" style="margin-top:.6rem">${sub && mine ? `<button class="btn" id="push-off">Turn off for this device</button><button class="btn quiet" id="push-test">Send a test</button>`
+          : `<button class="btn primary" id="push-on">Turn on for this device</button>`}<span class="muted small" id="push-msg" style="align-self:center"></span></div>`;
+    }
     app.innerHTML = head("Settings", "") + `
       <div class="grid g2">
+        <section class="card"><div class="card-head"><h2>Notifications</h2></div>${pushBody}
+          ${devs.length ? `<div class="table-wrap" style="margin-top:1rem"><table><thead><tr><th>Device</th><th class="hide-sm">Gets</th><th class="hide-sm">Added</th><th>Last delivered</th><th></th></tr></thead><tbody>${devRows}</tbody></table></div>` : ""}</section>
         <section class="card"><div class="card-head"><h2>Theme</h2></div>
           <div class="seg" data-group="theme">${[["system", "Match system"], ["dark", "Dark"], ["light", "Light"]].map(([v, l]) => `<button type="button" aria-pressed="${t === v}" data-val="${v}">${l}</button>`).join("")}</div>
-          <p class="muted small" style="margin:.4rem 0 0">Kept in this browser.</p></section>
+          <p class="muted small" style="margin:.4rem 0 0">Kept in this browser.${!standalone && !isIOS ? " Tip: install this dashboard as an app from your browser's menu." : ""}</p></section>
         <section class="card"><div class="card-head"><h2>This farm</h2></div>
           <dl class="kv"><dt>Server</dt><dd>IronFarm ${esc(s.version)}</dd><dt>Address</dt><dd class="mono">${esc(location.origin)}</dd><dt>Logged in as</dt><dd>${esc(me || "?")}</dd></dl>
           <div class="btn-row" style="margin-top:1rem"><button class="btn danger small" id="logout">Log out</button></div></section>
@@ -307,14 +341,35 @@
             <div class="btn-row"><button class="btn">Change password</button><span class="muted small" id="pw-msg" style="align-self:center"></span></div></form></section>
       </div>`;
     app.querySelector('[data-group="theme"]').addEventListener("segchange", (e) => F.setTheme(e.detail));
+    const msg = (t) => { const m = document.getElementById("push-msg"); if (m) m.textContent = t; };
+    const on = document.getElementById("push-on");
+    if (on) on.onclick = async () => {
+      try {
+        msg("Asking for permission…");
+        if ((await Notification.requestPermission()) !== "granted") { msg("Not allowed."); return; }
+        const { public_key } = await api("/push/key");
+        const r = await swReg();
+        const sb = (await r.pushManager.getSubscription()) || (await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(public_key) }));
+        await api("/push/subscribe", { json: { ...sb.toJSON(), label: deviceLabel(), daily: document.getElementById("daily").checked } });
+        await api("/push/test", { json: {} });
+        refresh(false);
+      } catch (err) { msg(err.message); }
+    };
+    const off = document.getElementById("push-off");
+    if (off) off.onclick = async () => { await api("/push/unsubscribe", { json: { endpoint: sub.endpoint } }); await sub.unsubscribe(); refresh(false); };
+    const test = document.getElementById("push-test");
+    if (test) test.onclick = async () => { const v = await api("/push/test", { json: {} }); msg(v.sent ? `Sent to ${v.sent} device${v.sent > 1 ? "s" : ""}.` : "Nothing sent; check the device list."); };
+    const daily = document.getElementById("daily");
+    if (daily && sub && mine) daily.onchange = async () => { await api("/push/subscribe", { json: { ...sub.toJSON(), label: mine.label, daily: daily.checked } }); };
+    app.querySelectorAll("[data-unsub]").forEach((b) => (b.onclick = async () => { await api("/push/unsubscribe", { json: { id: +b.dataset.unsub } }); refresh(false); }));
     document.getElementById("logout").onclick = async () => { await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }); me = null; login("Logged out."); };
     const pf = document.getElementById("pw-form");
     pf.onsubmit = async (e) => {
       e.preventDefault();
-      const msg = document.getElementById("pw-msg");
-      if (pf.new.value !== pf.again.value) { msg.textContent = "The two new passwords differ."; return; }
-      try { await api("/api/auth/password", { json: { current: pf.current.value, new: pf.new.value } }); msg.textContent = "Changed."; pf.reset(); }
-      catch (err) { msg.textContent = err.message; }
+      const m = document.getElementById("pw-msg");
+      if (pf.new.value !== pf.again.value) { m.textContent = "The two new passwords differ."; return; }
+      try { await api("/api/auth/password", { json: { current: pf.current.value, new: pf.new.value } }); m.textContent = "Changed."; pf.reset(); }
+      catch (err) { m.textContent = err.message; }
     };
   }
 
