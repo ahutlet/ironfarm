@@ -242,3 +242,19 @@ footer.foot { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(-
 header.top.open .menu-btn span { background: transparent; }
 header.top.open .menu-btn span::before { transform: translateY(6px) rotate(45deg); }
 header.top.open .menu-btn span::after { transform: translateY(-6px) rotate(-45deg); }
+
+/* key-value rows (data page) */
+div.kv { display: grid; gap: .45rem; }
+div.kv > div { display: flex; justify-content: space-between; gap: 1rem; align-items: baseline; }
+div.kv > div > span { color: var(--muted); font-size: .88rem; }
+div.kv > div > b { font-weight: 600; text-align: right; }
+td.actions { white-space: nowrap; }
+td.actions .sub { white-space: normal; }
+.sub.error { margin-top: .2rem; }
+.confirm-input { width: 9.5rem; padding: .3rem .5rem; font: inherit; font-size: .85rem; border-radius: 6px; border: 1px solid var(--line); background: var(--field); color: var(--ink); }
+td .who { display: block; font-size: .8rem; color: var(--muted); }
+.only-sm { display: none; }
+@media (max-width: 760px) {
+  .only-sm { display: block; margin-top: .55rem; white-space: normal; }
+  .only-sm.actions .btn { margin: 0 .3rem .3rem 0; }
+}

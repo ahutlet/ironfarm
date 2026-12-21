@@ -263,7 +263,7 @@ pub async fn watch(app: Shared) {
             let k = format!("disk:{day}");
             let first = p > 80.0 && app.db.lock().unwrap().execute("INSERT OR IGNORE INTO notices (key, at) VALUES (?1, ?2)", params![k, db::now()]).unwrap_or(0) == 1;
             if first {
-                notify(&app, "Farm disk is getting full", &format!("{p:.0}% used. Backed-up data is freed automatically above 85%."), "/#backups", "disk", false).await;
+                notify(&app, "Farm disk is getting full", &format!("{p:.0}% used. Data already on Hugging Face is freed automatically above {:.0}%.", app.cfg.free_at_percent), "/#backups", "disk", false).await;
             }
         }
         if let Some((day, text)) = summary {

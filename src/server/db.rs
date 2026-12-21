@@ -44,7 +44,8 @@ pub fn open(path: &std::path::Path) -> Result<Connection> {
     let c = Connection::open(path)?;
     c.execute_batch(SCHEMA)?;
     // Columns added after 0.1 (ignored when they exist).
-    for (table, col) in [("files", "url TEXT"), ("runs", "note TEXT")] {
+    c.execute_batch(super::backup::SCHEMA)?;
+    for (table, col) in [("files", "url TEXT"), ("runs", "note TEXT"), ("sent", "base INTEGER NOT NULL DEFAULT 0"), ("sent", "lost INTEGER NOT NULL DEFAULT 0")] {
         let _ = c.execute(&format!("ALTER TABLE {table} ADD COLUMN {col}"), []);
     }
     Ok(c)

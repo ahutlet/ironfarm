@@ -7,6 +7,7 @@ pub mod push;
 pub mod db;
 pub mod web;
 pub mod github;
+pub mod backup;
 
 use crate::proto::{self, EngineRef, Hello, HelloReply, Job, NetRef, UploadReply};
 use anyhow::{Context, Result};
@@ -37,7 +38,29 @@ pub struct Config {
     pub turnstile_site_key: Option<String>,
     /// …and its secret (better given as IRONFARM_TURNSTILE_SECRET).
     pub turnstile_secret: Option<String>,
+    /// The Hugging Face dataset backups go to (user/name); no backups without it.
+    /// The token comes from HF_TOKEN.
+    pub hf_repo: Option<String>,
+    /// When the nightly backup runs (local time, HH:MM).
+    #[serde(default = "default_backup_time")]
+    pub backup_time: String,
+    /// A machine's file waits until this much is new (ended runs: any amount).
+    #[serde(default = "default_backup_min")]
+    pub backup_min_bytes: u64,
+    /// Disk use (%) above which data already verified on Hugging Face is freed.
+    #[serde(default = "default_free_at")]
+    pub free_at_percent: f64,
+    /// The Python that runs the upload helper, and the helper itself.
+    #[serde(default = "default_python")]
+    pub python: String,
+    #[serde(default = "default_helper")]
+    pub hf_helper: PathBuf,
 }
+fn default_backup_time() -> String { "03:00".into() }
+fn default_backup_min() -> u64 { 64 << 20 }
+fn default_free_at() -> f64 { 90.0 }
+fn default_python() -> String { "python3".into() }
+fn default_helper() -> PathBuf { "/usr/local/share/ironfarm/hf_push.py".into() }
 fn default_listen() -> String { "0.0.0.0:8080".into() }
 fn default_data() -> PathBuf { "data".into() }
 fn default_url() -> String { "https://farm.ironrook.dev".into() }
@@ -78,6 +101,12 @@ pub async fn run(config_path: &str) -> Result<()> {
     push::vapid_key(&conn)?;
     let app = Arc::new(App { cfg: cfg.clone(), db: Mutex::new(conn), append: Mutex::new(()) });
     tokio::spawn(push::watch(app.clone()));
+    tokio::spawn(backup::schedule(app.clone()));
+    match (&app.cfg.hf_repo, std::env::var("HF_TOKEN").map(|t| !t.is_empty()).unwrap_or(false)) {
+        (Some(r), true) => println!("Backups: every night at {} to huggingface.co/datasets/{r}.", app.cfg.backup_time),
+        (Some(_), false) => println!("Backups are off: hf_repo is set but HF_TOKEN is not."),
+        (None, _) => println!("Backups are off (set hf_repo and HF_TOKEN to turn them on)."),
+    }
     let router = Router::new()
         .route("/api/v1/hello", post(hello))
         .route("/api/v1/upload", post(upload).layer(DefaultBodyLimit::max(64 << 20)))
@@ -221,8 +250,12 @@ async fn upload(State(app): State<Shared>, h: HeaderMap, Query(q): Query<UploadQ
         let dir = app2.cfg.data_dir.join("runs").join(&q.run);
         std::fs::create_dir_all(&dir).map_err(anyhow::Error::from)?;
         let path = dir.join(format!("{mid}.games"));
-        // The file is the truth (it survives a crash between write and database update).
-        let have = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        // The file is the truth (it survives a crash between write and database
+        // update); `base` is what was freed from its start after a backup.
+        let base: i64 = app2.db.lock().unwrap()
+            .query_row("SELECT base FROM sent WHERE run_id = ?1 AND machine_id = ?2", params![run_id, mid], |r| r.get(0))
+            .optional()?.unwrap_or(0);
+        let have = base as u64 + std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         if q.offset != have {
             return Ok((StatusCode::CONFLICT, Json(UploadReply { run: q.run, size: have })).into_response());
         }

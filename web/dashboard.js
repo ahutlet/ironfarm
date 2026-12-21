@@ -160,7 +160,7 @@
               <dt>Search</dt><dd>${F.num(run.nodes)} nodes a move</dd><dt>Games</dt><dd class="num">${F.num(run.games)}</dd></dl>`
               : empty(`No run yet. <a href="#runs">Start one</a>.`)}
           </section>
-          <section class="card"><div class="card-head"><h2>Storage</h2><a class="muted small" href="#backups">Backups</a></div>${disk || empty("Disk use not available.")}</section>
+          <section class="card"><div class="card-head"><h2>Storage</h2><a class="muted small" href="#backups">Data</a></div>${disk || empty("Disk use not available.")}</section>
         </div>
       </div>
       <section class="card" style="margin-top:1rem"><div class="card-head"><h2>Machines</h2><a class="muted small" href="#machines">All ${ms.length}</a></div>
@@ -306,16 +306,100 @@
     }));
   }
 
-  // ---------- backups
+  // ---------- data: backups to Hugging Face, the disk, and deleting by hand
   async function backups() {
-    const s = await api("/status");
-    app.innerHTML = head("Backups", "Every night the farm pushes new data to Hugging Face and checks each part's size and checksum against the hub.") + `
+    const [b, d] = await Promise.all([api("/backups"), api("/data")]);
+    const pct = b.disk ? (100 * b.disk.used) / b.disk.total : null;
+    const last = b.runs[0];
+    const repoLink = b.repo ? `<a href="https://huggingface.co/datasets/${esc(b.repo)}" target="_blank" rel="noopener">${esc(b.repo)}</a>` : "";
+    const hf = !b.repo || !b.token
+      ? `<p class="muted">Backups are off. To turn them on, put <code>hf_repo = "user/dataset"</code> in <code>ironfarm.toml</code> and <code>HF_TOKEN=…</code> in the server's <code>.env</code>, then restart the farm.</p>`
+      : `<div class="kv">
+          <div><span>Dataset</span><b>${repoLink}</b></div>
+          <div><span>Schedule</span><b>Every night at ${esc(b.time)}</b></div>
+          <div><span>Waiting</span><b class="num">${F.bytes(b.waiting)}</b></div>
+          <div><span>Last backup</span><b>${last ? `${F.chip(last.ok ? "verified" : "bfailed", last.ok ? "Done" : "Failed")} <span class="muted small">${F.ago(last.at)}</span>` : `<span class="muted">Not yet</span>`}</b></div>
+        </div>
+        ${last ? `<p class="small ${last.ok ? "muted" : "error"}" style="margin:.6rem 0 0">${esc(last.summary)}</p>` : ""}
+        <div class="btn-row"><button class="btn" id="backup-now" ${b.running ? "disabled" : ""}>${b.running ? "Backing up…" : "Back up now"}</button><span class="error" id="backup-err"></span></div>`;
+    const totals = d.files.reduce((t, f) => ({ disk: t.disk + f.on_disk, verified: t.verified + f.verified, only: t.only + f.only_here }), { disk: 0, verified: 0, only: 0 });
+    const acts = (f, i) => `${f.verified ? `<button class="btn small" data-free="${i}">Free ${F.bytes(f.verified)}</button>` : ""}${f.on_disk ? ` <button class="btn danger small" data-del="${i}">Delete</button>` : ""}`;
+    const fileRows = d.files.map((f, i) => `<tr data-i="${i}">
+        <td><b>${esc(f.run)}</b>${f.run_state === "active" ? ` <span class="muted small">current</span>` : ""}<span class="who">${esc(f.machine)}</span><div class="only-sm actions">${acts(f, i)}</div></td>
+        <td class="r num">${F.bytes(f.on_disk)}</td>
+        <td class="r num hide-sm">${f.verified ? F.bytes(f.verified) : `<span class="muted">–</span>`}${f.hf_prefix ? `<span class="sub">${esc(f.hf_prefix)}-p…</span>` : ""}</td>
+        <td class="r num">${f.only_here ? F.bytes(f.only_here) : `<span class="muted">–</span>`}</td>
+        <td class="hide-sm muted small">${F.ago(f.last_upload)}${f.lost ? `<span class="sub error">${F.bytes(f.lost)} deleted unbacked</span>` : ""}</td>
+        <td class="r actions hide-sm">${acts(f, i)}</td></tr>`).join("");
+    const cachedRows = d.cached.filter((c) => c.on_disk).map((c) => `<tr>
+        <td><b>${esc(c.name)}</b><span class="who">${esc(c.kind === "engine" ? `${c.version} · ${c.platform}` : "net")}</span></td>
+        <td class="r num">${F.bytes(c.bytes)}</td>
+        <td class="hide-sm">${c.github ? "GitHub" : "Uploaded"}</td>
+        <td>${c.in_use ? F.chip("active", "In use") : `<span class="muted small">Not in use</span>`}</td>
+        <td class="r"><button class="btn small" data-drop="${esc(c.sha256)}" data-name="${esc(c.name)}" data-github="${c.github ? 1 : ""}" ${c.in_use && !c.github ? "disabled" : ""}>Remove copy</button></td></tr>`).join("");
+    const history = b.runs.map((r) => `<tr><td class="muted small">${F.date(r.at)} ${F.clock(r.at)}</td><td>${F.chip(r.ok ? "verified" : "bfailed", r.ok ? "Done" : "Failed")}</td><td class="small">${esc(r.summary)}</td><td class="hide-sm muted small">${esc(r.reason)}</td></tr>`).join("");
+
+    app.innerHTML = head("Data", "Every machine's games, their nightly backup to Hugging Face, and the farm's disk.") + `<div class="stack">
       <div class="grid g2">
-        <section class="card"><div class="card-head"><h2>Hugging Face</h2></div><p class="muted">Nightly backups arrive in the next update of version 0.1. Until then nothing leaves this server, and nothing is deleted.</p></section>
-        <section class="card"><div class="card-head"><h2>Farm disk</h2></div>${s.disk ? `<div class="meter-row"><span>Used</span><span class="num muted">${F.bytes(s.disk.used)} of ${F.bytes(s.disk.total)} · ${(100 * s.disk.used / s.disk.total).toFixed(0)}%</span></div>
-          <div class="meter"><div class="fill" style="width:${(100 * s.disk.used / s.disk.total).toFixed(1)}%"></div></div>` : empty("Not available.")}
-          <p class="muted small" style="margin:.8rem 0 0">Nothing is deleted while the disk is under 85%. Above it, the farm frees only the oldest data already verified on Hugging Face, and tells you. Everything else is deleted by hand.</p></section>
-      </div>`;
+        <section class="card"><div class="card-head"><h2>Hugging Face backup</h2>${b.repo && b.token ? F.chip(b.running ? "active" : "working", b.running ? "Running" : "On") : F.chip("paused", "Off")}</div>${hf}</section>
+        <section class="card"><div class="card-head"><h2>Farm disk</h2></div>${pct !== null ? `<div class="meter-row"><span>Used</span><span class="num muted">${F.bytes(b.disk.used)} of ${F.bytes(b.disk.total)} · ${pct.toFixed(0)}%</span></div>
+          <div class="meter"><div class="fill" style="width:${pct.toFixed(1)}%"></div></div>` : empty("Not available.")}
+          <div class="kv" style="margin-top:.9rem">
+            <div><span>Game files</span><b class="num">${F.bytes(totals.disk)}</b></div>
+            <div><span>Already on Hugging Face</span><b class="num">${F.bytes(totals.verified)}</b></div>
+            <div><span>Only on this farm</span><b class="num">${F.bytes(totals.only)}</b></div>
+          </div>
+          <p class="muted small" style="margin:.8rem 0 0">Nothing is deleted while the disk is under ${b.free_at_percent}%. Above it, the farm frees the oldest games already verified on Hugging Face, and tells you. Everything else is deleted here, by you.</p></section>
+      </div>
+      <section class="card"><div class="card-head"><h2>Game files</h2><span class="muted small">one per machine and run</span></div>
+        ${d.files.length ? `<div class="table-wrap"><table><thead><tr><th>Run · machine</th><th class="r">On disk</th><th class="r hide-sm">On Hugging Face</th><th class="r">Only here</th><th class="hide-sm">Last upload</th><th class="hide-sm"></th></tr></thead><tbody>${fileRows}</tbody></table></div>
+        <p class="muted small" style="margin:.8rem 0 0"><b>Free</b> removes only games already verified on Hugging Face. <b>Delete</b> removes the machine's whole file for that run; if part of it is not on Hugging Face you type the run's name first. The machine keeps playing either way.</p>` : empty("No games yet.")}</section>
+      <section class="card"><div class="card-head"><h2>Builds and nets kept here</h2></div>
+        ${cachedRows ? `<div class="table-wrap"><table><thead><tr><th>File</th><th class="r">Size</th><th class="hide-sm">From</th><th>Use</th><th></th></tr></thead><tbody>${cachedRows}</tbody></table></div>
+        <p class="muted small" style="margin:.8rem 0 0">Copies of GitHub files come back by themselves when a machine needs them.</p>` : empty("None.")}</section>
+      <section class="card"><div class="card-head"><h2>Backup history</h2></div>
+        ${history ? `<div class="table-wrap"><table><tbody>${history}</tbody></table></div>` : empty("No backups yet.")}</section></div>`;
+
+    const bn = document.getElementById("backup-now");
+    if (bn) bn.onclick = async () => {
+      bn.disabled = true; bn.textContent = "Backing up…";
+      try { await api("/backups/run", { json: {} }); setTimeout(() => refresh(false), 4000); }
+      catch (e) { document.getElementById("backup-err").textContent = e.message; bn.disabled = false; bn.textContent = "Back up now"; }
+    };
+    const fail = (cell, e) => { cell.querySelector(".error")?.remove(); cell.insertAdjacentHTML("beforeend", `<span class="sub error">${esc(e.message)}</span>`); };
+    app.querySelectorAll("[data-free]").forEach((btn) => (btn.onclick = async () => {
+      const f = d.files[+btn.dataset.free];
+      btn.disabled = true;
+      try { await api("/data/free", { json: { run: f.run, machine_id: f.machine_id } }); refresh(false); } catch (e) { btn.disabled = false; fail(btn.parentElement, e); }
+    }));
+    app.querySelectorAll("[data-del]").forEach((btn) => (btn.onclick = () => {
+      const f = d.files[+btn.dataset.del], cell = btn.parentElement;
+      const doDelete = async (confirm) => {
+        try { await api("/data/delete", { json: { run: f.run, machine_id: f.machine_id, confirm } }); refresh(false); } catch (e) { fail(cell, e); }
+      };
+      if (f.only_here > 0) {
+        cell.innerHTML = `<span class="sub error" style="margin-bottom:.35rem">${F.bytes(f.only_here)} of it is not on Hugging Face</span>
+          <input class="confirm-input" placeholder="type ${esc(f.run)}" aria-label="Type the run's name to delete" autocomplete="off">
+          <button class="btn danger small" data-go disabled>Delete</button> <button class="btn small" data-cancel>Cancel</button>`;
+        const input = cell.querySelector("input"), go = cell.querySelector("[data-go]");
+        input.oninput = () => (go.disabled = input.value !== f.run);
+        input.focus();
+        go.onclick = () => doDelete(input.value);
+        cell.querySelector("[data-cancel]").onclick = () => refresh(false);
+      } else if (btn.dataset.confirm !== "1") {
+        btn.dataset.confirm = "1"; btn.textContent = "Click again to delete";
+        setTimeout(() => { if (btn.isConnected) { btn.dataset.confirm = ""; btn.textContent = "Delete"; } }, 4000);
+      } else doDelete("");
+    }));
+    app.querySelectorAll("[data-drop]").forEach((btn) => (btn.onclick = async () => {
+      if (!btn.dataset.github && btn.dataset.confirm !== "1") {
+        btn.dataset.confirm = "1"; btn.textContent = "Not on GitHub: click again";
+        setTimeout(() => { if (btn.isConnected) { btn.dataset.confirm = ""; btn.textContent = "Remove copy"; } }, 4000);
+        return;
+      }
+      try { await api(`/files/${btn.dataset.drop}/drop`, { json: { confirm: btn.dataset.github ? "" : btn.dataset.name } }); refresh(false); } catch (e) { fail(btn.parentElement, e); }
+    }));
+    if (b.running) { clearTimeout(backups.poll); backups.poll = setTimeout(() => page === "backups" && refresh(false), 15000); }
   }
 
   // ---------- settings (theme, notifications, account)

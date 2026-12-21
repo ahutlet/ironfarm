@@ -3,8 +3,6 @@
 
 use super::{ApiError, Shared, bad, db};
 use crate::proto::{self, Hello};
-#[allow(unused_imports)]
-use crate::proto as _proto;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -32,6 +30,12 @@ pub fn routes() -> Router<Shared> {
         .route("/keys/{name}/revoke", post(revoke_key))
         .route("/files", get(files).post(add_file).layer(DefaultBodyLimit::max(1 << 30)))
         .route("/github", get(github))
+        .route("/backups", get(backups))
+        .route("/backups/run", post(backup_now))
+        .route("/data", get(data))
+        .route("/data/free", post(data_free))
+        .route("/data/delete", post(data_delete))
+        .route("/files/{sha}/drop", post(drop_file))
         .route("/rate", get(rate))
         .route("/events", get(events))
         .route("/users", get(super::auth::users).post(super::auth::add_user))
@@ -251,7 +255,7 @@ async fn prepare(app: Shared, name: String, engine: String, net_sha: String, ben
             let w: Vec<&str> = l.split_whitespace().collect();
             w.windows(2).find(|p| p[1] == "nodes").and_then(|p| p[0].parse().ok())
         }).ok_or_else(|| anyhow::anyhow!("bench printed no node count"))?;
-        if let Some(b) = bench { if b != measured { anyhow::bail!("bench is {measured} here, not {b}"); } }
+        if let Some(b) = bench && b != measured { anyhow::bail!("bench is {measured} here, not {b}"); }
         Ok(measured)
     }.await;
     let c = app.db.lock().unwrap();
@@ -415,4 +419,159 @@ async fn events(State(app): State<Shared>, h: HeaderMap) -> Result<Json<Value>, 
 /// The machine list with derived statuses, for the notification watcher.
 pub fn machine_list_pub(c: &rusqlite::Connection) -> Result<Vec<Value>, ApiError> {
     machine_list(c)
+}
+
+// ---------- backups and the data manager
+
+fn hf_ready(app: &super::App) -> bool {
+    app.cfg.hf_repo.is_some() && std::env::var("HF_TOKEN").map(|t| !t.is_empty()).unwrap_or(false)
+}
+
+async fn backups(State(app): State<Shared>, h: HeaderMap) -> Result<Json<Value>, ApiError> {
+    admin(&app, &h)?;
+    let c = app.db.lock().unwrap();
+    let (waiting, verified, lost): (i64, i64, i64) =
+        c.query_row("SELECT COALESCE(SUM(bytes - backed_up), 0), COALESCE(SUM(backed_up - base), 0), COALESCE(SUM(lost), 0) FROM sent", [], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)))?;
+    let mut st = c.prepare("SELECT at, reason, ok, summary FROM backup_runs ORDER BY at DESC LIMIT 14")?;
+    let runs: Vec<Value> = st.query_map([], |x| Ok(json!({ "at": x.get::<_, i64>(0)?, "reason": x.get::<_, String>(1)?, "ok": x.get::<_, bool>(2)?, "summary": x.get::<_, String>(3)? })))?
+        .collect::<Result<_, _>>()?;
+    let mut st = c.prepare("SELECT at, path, bytes, zst_bytes, positions, ok FROM backups ORDER BY id DESC LIMIT 40")?;
+    let parts: Vec<Value> = st.query_map([], |x| Ok(json!({ "at": x.get::<_, i64>(0)?, "path": x.get::<_, String>(1)?, "bytes": x.get::<_, i64>(2)?,
+        "zst_bytes": x.get::<_, Option<i64>>(3)?, "positions": x.get::<_, Option<i64>>(4)?, "ok": x.get::<_, bool>(5)? })))?
+        .collect::<Result<_, _>>()?;
+    Ok(Json(json!({
+        "repo": app.cfg.hf_repo, "ready": hf_ready(&app), "token": std::env::var("HF_TOKEN").map(|t| !t.is_empty()).unwrap_or(false),
+        "time": app.cfg.backup_time, "min_bytes": app.cfg.backup_min_bytes, "free_at_percent": app.cfg.free_at_percent,
+        "running": super::backup::busy(), "waiting": waiting, "verified_on_disk": verified, "lost": lost,
+        "runs": runs, "parts": parts, "disk": disk_usage(&app.cfg.data_dir),
+    })))
+}
+
+async fn backup_now(State(app): State<Shared>, h: HeaderMap) -> Result<Json<Value>, ApiError> {
+    admin(&app, &h)?;
+    if !hf_ready(&app) {
+        return Err(bad("backups are not set up: hf_repo in ironfarm.toml and HF_TOKEN in the environment"));
+    }
+    if super::backup::busy() {
+        return Err(bad("a backup is already running"));
+    }
+    let app2 = app.clone();
+    tokio::spawn(async move { let _ = super::backup::run(app2, "by hand").await; });
+    Ok(Json(json!({ "started": true })))
+}
+
+/// Every machine's file for every run, with what is on disk, verified on
+/// Hugging Face and only here; and the cached builds and nets.
+async fn data(State(app): State<Shared>, h: HeaderMap) -> Result<Json<Value>, ApiError> {
+    admin(&app, &h)?;
+    let c = app.db.lock().unwrap();
+    let mut st = c.prepare(
+        "SELECT r.name, r.state, s.machine_id, m.name, s.bytes, s.base, s.backed_up, s.parts, s.hf_index, s.lost, s.games, s.positions, m.last_upload
+         FROM sent s JOIN runs r ON r.id = s.run_id JOIN machines m ON m.id = s.machine_id ORDER BY r.created DESC, m.name",
+    )?;
+    let files: Vec<Value> = st.query_map([], |x| {
+        let run: String = x.get(0)?;
+        let mid: i64 = x.get(2)?;
+        let (bytes, base, backed_up): (i64, i64, i64) = (x.get(4)?, x.get(5)?, x.get(6)?);
+        let on_disk = std::fs::metadata(super::backup::file_of(&app, &run, mid)).map(|m| m.len() as i64).unwrap_or(0);
+        let g = super::backup::generation(&run);
+        Ok(json!({
+            "run": run, "run_state": x.get::<_, String>(1)?, "machine_id": mid, "machine": x.get::<_, String>(3)?,
+            "bytes": bytes, "on_disk": on_disk, "freed": base, "verified": backed_up - base, "only_here": bytes - backed_up,
+            "parts": x.get::<_, i64>(7)?, "hf_prefix": x.get::<_, Option<i64>>(8)?.map(|i| format!("{g}/{g}-f{i:02}")),
+            "lost": x.get::<_, i64>(9)?, "games": x.get::<_, i64>(10)?, "positions": x.get::<_, i64>(11)?, "last_upload": x.get::<_, Option<i64>>(12)?,
+        }))
+    })?.collect::<Result<_, _>>()?;
+    let mut st = c.prepare(
+        "SELECT f.sha256, f.kind, f.name, f.platform, f.version, f.bytes, f.url,
+                EXISTS (SELECT 1 FROM runs r WHERE r.state IN ('active', 'paused', 'preparing') AND (r.net_sha = f.sha256 OR (f.kind = 'engine' AND r.engine_version = f.version)))
+         FROM files f ORDER BY f.added DESC",
+    )?;
+    let dir = app.cfg.data_dir.join("files");
+    let cached: Vec<Value> = st.query_map([], |x| {
+        let sha: String = x.get(0)?;
+        Ok(json!({ "sha256": sha.clone(), "kind": x.get::<_, String>(1)?, "name": x.get::<_, String>(2)?, "platform": x.get::<_, Option<String>>(3)?,
+            "version": x.get::<_, Option<String>>(4)?, "bytes": x.get::<_, i64>(5)?, "github": x.get::<_, Option<String>>(6)?.is_some(),
+            "in_use": x.get::<_, bool>(7)?, "on_disk": dir.join(&sha).exists() }))
+    })?.collect::<Result<_, _>>()?;
+    Ok(Json(json!({ "files": files, "cached": cached, "disk": disk_usage(&app.cfg.data_dir), "backup_running": super::backup::busy() })))
+}
+
+#[derive(Deserialize)]
+struct DataRef {
+    run: String,
+    machine_id: i64,
+    #[serde(default)]
+    confirm: String,
+}
+
+fn data_target(app: &super::App, r: &DataRef) -> Result<i64, ApiError> {
+    if super::backup::busy() {
+        return Err(bad("a backup is running; try again when it has finished"));
+    }
+    let c = app.db.lock().unwrap();
+    let run_id = db::run_id(&c, &r.run).ok_or_else(|| bad(format!("no run named {}", r.run)))?;
+    let n: i64 = c.query_row("SELECT COUNT(*) FROM sent WHERE run_id = ?1 AND machine_id = ?2", params![run_id, r.machine_id], |x| x.get(0))?;
+    if n == 0 {
+        return Err(bad("that machine sent nothing for this run"));
+    }
+    Ok(run_id)
+}
+
+/// Frees the part of a file already verified on Hugging Face.
+async fn data_free(State(app): State<Shared>, h: HeaderMap, Json(r): Json<DataRef>) -> Result<Json<Value>, ApiError> {
+    admin(&app, &h)?;
+    let run_id = data_target(&app, &r)?;
+    let app2 = app.clone();
+    let freed = tokio::task::spawn_blocking(move || super::backup::free_verified(&app2, run_id, &r.run, r.machine_id))
+        .await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok(Json(json!({ "freed": freed })))
+}
+
+/// Deletes a machine's whole file for a run. When part of it is not on
+/// Hugging Face, `confirm` must be the run's name.
+async fn data_delete(State(app): State<Shared>, h: HeaderMap, Json(r): Json<DataRef>) -> Result<Json<Value>, ApiError> {
+    admin(&app, &h)?;
+    let run_id = data_target(&app, &r)?;
+    let only_here: i64 = app.db.lock().unwrap()
+        .query_row("SELECT bytes - backed_up FROM sent WHERE run_id = ?1 AND machine_id = ?2", params![run_id, r.machine_id], |x| x.get(0))?;
+    if only_here > 0 && r.confirm != r.run {
+        return Err(bad(format!("{:.1} MB of this file is not on Hugging Face; type the run's name to delete it anyway", only_here as f64 / 1e6)));
+    }
+    let app2 = app.clone();
+    let (deleted, lost) = tokio::task::spawn_blocking(move || super::backup::delete_file(&app2, run_id, &r.run, r.machine_id))
+        .await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok(Json(json!({ "deleted": deleted, "lost": lost })))
+}
+
+#[derive(Deserialize, Default)]
+struct Confirm {
+    #[serde(default)]
+    confirm: String,
+}
+
+/// Removes the farm's copy of a build or net. A GitHub file comes back by
+/// itself when needed; an uploaded one needs its name typed, and one in use
+/// by the current run cannot be removed.
+async fn drop_file(State(app): State<Shared>, h: HeaderMap, Path(sha): Path<String>, Json(b): Json<Confirm>) -> Result<Json<Value>, ApiError> {
+    admin(&app, &h)?;
+    if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(bad("not a file id"));
+    }
+    let (name, url, in_use): (String, Option<String>, bool) = app.db.lock().unwrap().query_row(
+        "SELECT f.name, f.url, EXISTS (SELECT 1 FROM runs r WHERE r.state IN ('active', 'paused', 'preparing') AND (r.net_sha = f.sha256 OR (f.kind = 'engine' AND r.engine_version = f.version)))
+         FROM files f WHERE f.sha256 = ?1", [&sha], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)),
+    ).optional()?.ok_or_else(|| bad("no such file"))?;
+    if url.is_none() && in_use {
+        return Err(bad("the current run uses this uploaded file and it is not on GitHub"));
+    }
+    if url.is_none() && b.confirm != name {
+        return Err(bad(format!("{name} was uploaded by hand and is not on GitHub; type its name to remove it")));
+    }
+    let path = app.cfg.data_dir.join("files").join(&sha);
+    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let _ = std::fs::remove_file(&path);
+    // The record stays: runs and their backups refer to it.
+    db::event(&app.db.lock().unwrap(), "info", &format!("removed the farm's copy of {name} ({:.1} MB)", bytes as f64 / 1e6));
+    Ok(Json(json!({ "freed": bytes })))
 }

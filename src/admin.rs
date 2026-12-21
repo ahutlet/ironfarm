@@ -2,7 +2,7 @@
 //! The farm's address and the admin key are saved by `ironfarm admin login`
 //! (or come from IRONFARM_SERVER and IRONFARM_ADMIN_KEY).
 
-use crate::cli::{Admin, AdminBackups, AdminFiles, AdminKeys, AdminRuns, AdminUsers};
+use crate::cli::{Admin, AdminBackups, AdminData, AdminFiles, AdminKeys, AdminRuns, AdminUsers};
 use crate::client::commands::human;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -209,10 +209,75 @@ pub async fn run(cmd: Admin) -> Result<()> {
             }
         },
         Admin::Backups(b) => match b {
-            AdminBackups::Status(_) | AdminBackups::PushNow => {
-                println!("Backups to Hugging Face arrive in the next step of version 0.1.");
+            AdminBackups::Status(o) => {
+                let v = api.get("/backups").await?;
+                if o.json {
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                    return Ok(());
+                }
+                match (v["repo"].as_str(), v["ready"].as_bool().unwrap_or(false)) {
+                    (Some(r), true) => println!("Backups go to huggingface.co/datasets/{r} every night at {}.", v["time"].as_str().unwrap_or("?")),
+                    (Some(_), false) => println!("Backups are off: the server has no HF_TOKEN."),
+                    _ => println!("Backups are off: no hf_repo in the server's ironfarm.toml."),
+                }
+                let sz = |k: &str| crate::client::commands::size(v[k].as_u64().unwrap_or(0));
+                println!("Waiting: {}. Verified on Hugging Face and still on disk: {}.", sz("waiting"), sz("verified_on_disk"));
+                if v["lost"].as_i64().unwrap_or(0) > 0 {
+                    println!("Deleted by hand without a backup: {}.", sz("lost"));
+                }
+                if v["running"].as_bool().unwrap_or(false) {
+                    println!("A backup is running now.");
+                }
+                let runs = v["runs"].as_array().cloned().unwrap_or_default();
+                if !runs.is_empty() {
+                    println!();
+                    let rows: Vec<Vec<String>> = runs.iter().map(|r| vec![
+                        when(&r["at"]),
+                        r["reason"].as_str().unwrap_or("").into(),
+                        if r["ok"].as_bool().unwrap_or(false) { "ok".into() } else { "FAILED".into() },
+                        r["summary"].as_str().unwrap_or("").into(),
+                    ]).collect();
+                    table([vec!["WHEN".into(), "WHY".into(), "RESULT".into(), "WHAT".into()]].into_iter().chain(rows).collect());
+                }
+            }
+            AdminBackups::PushNow => {
+                api.post("/backups/run", json!({})).await?;
+                println!("Backup started. It pushes everything waiting, checks each part on Hugging Face, and records the result:\n  ironfarm admin backups status");
             }
         },
+        Admin::Data(d) => {
+            let v = api.get("/data").await?;
+            let files = v["files"].as_array().cloned().unwrap_or_default();
+            let find = |run: &str, machine: &str| files.iter().find(|f| f["run"] == run && f["machine"] == machine).and_then(|f| f["machine_id"].as_i64())
+                .ok_or_else(|| anyhow::anyhow!("no file of {machine} for {run} (see: ironfarm admin data list)"));
+            match d {
+                AdminData::List(o) => {
+                    if o.json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                        return Ok(());
+                    }
+                    let mb = |f: &Value, k: &str| crate::client::commands::size(f[k].as_u64().unwrap_or(0));
+                    let rows: Vec<Vec<String>> = files.iter().map(|f| vec![
+                        f["run"].as_str().unwrap_or("").into(), f["machine"].as_str().unwrap_or("").into(),
+                        mb(f, "on_disk"), mb(f, "verified"), mb(f, "only_here"), mb(f, "freed"),
+                        f["hf_prefix"].as_str().unwrap_or("-").into(),
+                    ]).collect();
+                    let head = ["RUN", "MACHINE", "ON DISK", "ON HF + DISK", "ONLY HERE", "FREED", "HF NAMES"].map(String::from).to_vec();
+                    table(std::iter::once(head).chain(rows).collect());
+                }
+                AdminData::Free { run, machine } => {
+                    let id = find(&run, &machine)?;
+                    let r = api.post("/data/free", json!({ "run": run, "machine_id": id })).await?;
+                    println!("Freed {} (already verified on Hugging Face).", crate::client::commands::size(r["freed"].as_u64().unwrap_or(0)));
+                }
+                AdminData::Delete { run, machine, confirm } => {
+                    let id = find(&run, &machine)?;
+                    let r = api.post("/data/delete", json!({ "run": run, "machine_id": id, "confirm": confirm })).await?;
+                    println!("Deleted {}.{}", crate::client::commands::size(r["deleted"].as_u64().unwrap_or(0)),
+                        match r["lost"].as_u64().unwrap_or(0) { 0 => String::new(), n => format!(" {} of it was not on Hugging Face.", crate::client::commands::size(n)) });
+                }
+            }
+        }
     }
     Ok(())
 }

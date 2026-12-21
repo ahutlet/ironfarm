@@ -155,11 +155,10 @@ impl Worker {
     /// Why this machine should not work right now (None: it may).
     fn why_idle(&self) -> Option<String> {
         let now = crate::server::db::now();
-        if let Some(t) = self.cfg.paused_until {
-            if t > now {
+        if let Some(t) = self.cfg.paused_until
+            && t > now {
                 return Some(if t == i64::MAX { "paused".into() } else { format!("paused until {}", fmt_time(t)) });
             }
-        }
         if !config::within_hours(&self.cfg.limits.hours) {
             return Some("outside its hours".into());
         }

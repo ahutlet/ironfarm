@@ -212,6 +212,9 @@ pub enum Admin {
     /// Backups to Hugging Face: what is waiting, recent pushes, push now.
     #[command(subcommand)]
     Backups(AdminBackups),
+    /// The farm's game files: what is on disk and on Hugging Face; free or delete.
+    #[command(subcommand)]
+    Data(AdminData),
     /// Dashboard accounts: list, add, reset a password, remove.
     #[command(subcommand)]
     Users(AdminUsers),
@@ -310,6 +313,23 @@ pub enum AdminBackups {
     Status(Output),
     /// Push everything waiting to Hugging Face now, then verify it.
     PushNow,
+}
+
+#[derive(Subcommand)]
+pub enum AdminData {
+    /// Every machine's file for every run: on disk, verified on Hugging Face, only here.
+    List(Output),
+    /// Free the part of a file already verified on Hugging Face.
+    #[command(after_help = "Example:\n  ironfarm admin data free gen18 oci-e5-1")]
+    Free { run: String, machine: String },
+    /// Delete a machine's whole file for a run.
+    #[command(after_help = "When part of the file is not on Hugging Face, --confirm must repeat the run's name.\n\nExample:\n  ironfarm admin data delete gen17 old-laptop --confirm gen17")]
+    Delete {
+        run: String,
+        machine: String,
+        #[arg(long, default_value = "")]
+        confirm: String,
+    },
 }
 
 #[derive(Args)]
