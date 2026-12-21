@@ -217,7 +217,7 @@
       <td>${r.state === "active" ? `<button class="btn quiet small" data-run="${esc(r.name)}" data-act="pause">Pause</button>` : r.state === "paused" ? `<button class="btn quiet small" data-run="${esc(r.name)}" data-act="resume">Resume</button>` : ""}</td></tr>`).join("");
     const fileRows = files.map((f) => `<tr><td>${esc(f.name)}</td><td>${esc(f.kind)}</td><td>${esc(f.platform || "—")}</td><td>${esc(f.version || "—")}</td>
       <td class="r">${F.bytes(f.bytes)}</td><td class="mono hide-sm">${esc(f.sha256.slice(0, 12))}</td><td class="hide-sm">${F.date(f.added)}</td></tr>`).join("");
-    app.innerHTML = head("Runs", "A run is one datagen setting on one net. Machines switch to a new run after their current games; the old run's data stays.",
+    app.innerHTML = head("Runs", "A run is one datagen setting on one net. Every machine on the farm works on the current run (to add one: Machines → Add a machine); they switch to a new run after their current games, and the old run's data stays.",
       `<button class="btn primary" id="new-run-btn">New run</button>`) + `
       <section class="panel" id="new-run" hidden style="margin-bottom:1rem">
         <div class="card-head" style="display:flex;justify-content:space-between;margin-bottom:.8rem"><h2>New run</h2><button class="btn quiet" type="button" id="new-run-cancel">Cancel</button></div>
@@ -295,7 +295,7 @@
         document.getElementById("key-out").innerHTML = `<hr style="border:0;border-top:1px solid var(--line);margin:1rem 0">
           <h2 style="margin-bottom:.4rem">Key for “${esc(v.name)}”</h2><p class="muted small" style="margin:0 0 .8rem">Send the owner the line for their system. The key is shown only now.</p>
           <div class="seg" data-group="os"><button type="button" aria-pressed="true" data-val="linux">Linux</button><button type="button" aria-pressed="false" data-val="windows">Windows</button><button type="button" aria-pressed="false" data-val="macos">macOS</button><button type="button" aria-pressed="false" data-val="docker">Docker</button></div>
-          ${["linux", "windows", "macos", "docker"].map(line).join("")}<div class="hint">Then on that machine: <code>ironfarm service install</code> keeps it running after restarts.</div>`;
+          ${["linux", "windows", "macos", "docker"].map(line).join("")}<div class="hint">Run it on the machine (on a server, over SSH). It installs IronFarm, joins and starts it with the computer; within a minute the machine shows on the Machines page and starts on the current run. One key can serve several machines.</div>`;
         kf.hidden = true;
       } catch (err) { document.getElementById("key-err").textContent = err.message; }
     };
