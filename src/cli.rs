@@ -14,6 +14,7 @@ Usage: ironfarm <command> [options]
 
 On a machine that makes data:
   join      Connect this machine to a farm with a key
+  run       Work in the foreground (what the service runs)
   status    Show what this machine is doing
   pause     Stop working for a while, or until resumed
   resume    Start working again after a pause
@@ -51,6 +52,12 @@ pub enum Command {
     /// stored in this machine's IronFarm folder and sent with every request.
     #[command(after_help = "Examples:\n  ironfarm join if_7kQ2mX9vRt4pLw8Z\n  ironfarm join if_7kQ2mX9vRt4pLw8Z --server https://farm.example.org --name garage-pc")]
     Join(Join),
+
+    /// Work in the foreground until stopped (Ctrl-C): what `ironfarm service`
+    /// and the Docker image run. Joins first if IRONFARM_KEY is set and this
+    /// machine has not joined yet.
+    #[command(after_help = "Examples:\n  ironfarm run\n  IRONFARM_KEY=if_7kQ2mX9vRt4pLw8Z ironfarm run      (Docker, or a one-off machine)")]
+    Run,
 
     /// Show what this machine is doing: the run, threads in use, positions per
     /// hour, what has been sent and what is waiting.
@@ -101,24 +108,6 @@ pub enum Command {
     Server(ServerArgs),
 }
 
-impl Command {
-    pub fn name(&self) -> &'static str {
-        match self {
-            Command::Join(_) => "join",
-            Command::Status(_) => "status",
-            Command::Pause(_) => "pause",
-            Command::Resume => "resume",
-            Command::Limit(_) => "limit",
-            Command::Ui => "ui",
-            Command::Service(_) => "service",
-            Command::Logs(_) => "logs",
-            Command::Update => "update",
-            Command::Leave(_) => "leave",
-            Command::Admin(_) => "admin",
-            Command::Server(_) => "server",
-        }
-    }
-}
 
 #[derive(Args)]
 pub struct Join {
@@ -217,9 +206,37 @@ pub enum Admin {
     /// Keys: make one for a new machine, list them, revoke one.
     #[command(subcommand)]
     Keys(AdminKeys),
+    /// Nets and IronRook builds the machines download: list or add them.
+    #[command(subcommand)]
+    Files(AdminFiles),
     /// Backups to Hugging Face: what is waiting, recent pushes, push now.
     #[command(subcommand)]
     Backups(AdminBackups),
+}
+
+#[derive(Subcommand)]
+pub enum AdminFiles {
+    /// List the nets and engine builds on the server.
+    List(Output),
+    /// Upload a net or an IronRook build. Machines download it from the farm,
+    /// never from anywhere else, and check its checksum.
+    #[command(after_help = "Examples:\n  ironfarm admin files add nets/TF17-1024.nnue --kind net\n  ironfarm admin files add ironrook-linux-avx512 --kind engine --platform linux-avx512 --version 1.3.0\n\nPlatforms: linux-avx512, linux-avx2, linux-arm64, windows-avx2, macos-arm64")]
+    Add {
+        /// The file to upload.
+        path: String,
+        /// What it is.
+        #[arg(long, value_name = "net|engine")]
+        kind: String,
+        /// The name it is known by [default: the file name without its extension].
+        #[arg(long)]
+        name: Option<String>,
+        /// Which machines can run it (engines only).
+        #[arg(long)]
+        platform: Option<String>,
+        /// The IronRook version (engines only), e.g. 1.3.0.
+        #[arg(long)]
+        version: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -227,13 +244,19 @@ pub enum AdminRuns {
     /// List runs, newest first.
     List(Output),
     /// Start a new run; every machine switches to it after its current games.
-    #[command(after_help = "Example:\n  ironfarm admin runs new gen18 --net TF17-1024.nnue --nodes 5000 --options \"unique_starts=1 plausible=50\"")]
+    #[command(after_help = "Example:\n  ironfarm admin runs new gen18 --net TF17-1024 --engine 1.3.0 --bench 811204 --options \"unique_starts=1 plausible=50\"\n\nThe net and the engine builds must be uploaded first (ironfarm admin files add).\n--bench is what `ironrook bench EvalFile=<net>` prints; every machine checks its build against it.")]
     New {
         /// The run's name, e.g. gen18.
         name: String,
-        /// The net file (uploaded to the server first) or its name on the server.
+        /// The net's name (or checksum) among the uploaded nets.
         #[arg(long)]
         net: String,
+        /// The IronRook version to run, e.g. 1.3.0.
+        #[arg(long)]
+        engine: String,
+        /// The node count `ironrook bench EvalFile=<net>` prints.
+        #[arg(long)]
+        bench: u64,
         /// Nodes searched for every move.
         #[arg(long, default_value_t = 5000)]
         nodes: u32,

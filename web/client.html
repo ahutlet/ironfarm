@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IronFarm on this computer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="farm.css">
+<style>
+  .wrap { max-width: 980px; }
+  .now { display: flex; align-items: center; gap: 1.2rem; flex-wrap: wrap; }
+  .now .what { flex: 1; min-width: 260px; }
+  .now .what h1 { font-size: 1.5rem; }
+  .now .what p { margin: .2rem 0 0; color: var(--muted); }
+  .threads { display: flex; align-items: center; gap: .8rem; }
+  .threads output { min-width: 5.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .hours { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+  .hours input[type=time] { width: auto; }
+  .radio { display: flex; align-items: center; gap: .5rem; font-size: .9rem; color: var(--ink); margin-bottom: .5rem; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <span class="brand"><span class="tile-sm"><img src="rook.png" alt=""></span><b>IronFarm</b><span>on this computer</span></span>
+  <span style="margin-right:auto"></span>
+  <span class="mock" title="Layout mockup: every number on this page is made up">Mockup · sample data</span>
+</header>
+
+<section class="card now" style="margin-bottom:1rem">
+  <div class="what">
+    <span class="status good"><i>✓</i>Working</span>
+    <h1 style="margin-top:.3rem">Making training games for IronRook</h1>
+    <p>Run gen18 · net TF17-1024 · 12 of 16 threads · low priority, so your own programs come first</p>
+  </div>
+  <div class="btn-row">
+    <button class="btn">Pause 1 hour</button>
+    <button class="btn">Pause until tomorrow</button>
+    <button class="btn">Pause</button>
+  </div>
+</section>
+
+<dl class="stats">
+  <div class="stat"><dt>Positions per hour</dt><dd class="num">2.9<small>M</small></dd><div class="sub">about 33,000 games</div></div>
+  <div class="stat"><dt>Today</dt><dd class="num">48<small>M</small></dd><div class="sub">since midnight</div></div>
+  <div class="stat"><dt>Sent to the farm</dt><dd class="num">276<small>MB</small></dd><div class="sub">today, last 3 min ago</div></div>
+  <div class="stat"><dt>Waiting to send</dt><dd class="num">1.2<small>MB</small></dd><div class="sub">kept here until confirmed</div></div>
+</dl>
+
+<div class="grid g-main">
+  <section class="card">
+    <div class="card-head"><h2>Positions per hour, today</h2><span class="muted">this computer</span></div>
+    <div class="chart" id="rate-today"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h2>Limits</h2><span class="muted small">yours to set</span></div>
+    <label class="field"><span>Threads</span>
+      <div class="threads"><input type="range" min="1" max="16" value="12" id="th"><output for="th" id="tho">12 of 16</output></div>
+      <div class="hint">The farm never uses more. Leave a few for yourself if you use this computer.</div>
+    </label>
+    <div class="field" style="font-size:.82rem;color:var(--muted)"><span style="display:block;font-weight:600;margin-bottom:.4rem">When it may run</span>
+      <label class="radio"><input type="radio" name="when"> Any time</label>
+      <label class="radio"><input type="radio" name="when" checked> Only between these hours</label>
+      <div class="hours" style="margin:0 0 .7rem 1.6rem"><input type="time" value="17:00"> <span class="muted">to</span> <input type="time" value="08:00"></div>
+      <label class="radio"><input type="checkbox" checked> Pause while on battery</label>
+    </div>
+    <div class="btn-row"><button class="btn primary">Save limits</button><span class="muted small" style="align-self:center">Applies at once</span></div>
+  </section>
+</div>
+
+<div class="grid g2" style="margin-top:1rem">
+  <section class="card">
+    <div class="card-head"><h2>Recent activity</h2></div>
+    <div class="log">
+      <div><span class="t">18:41</span>Sent <b>412 games</b> (1.6 MB) · confirmed</div>
+      <div><span class="t">18:31</span>Sent <b>398 games</b> (1.5 MB) · confirmed</div>
+      <div><span class="t">18:21</span>Sent <b>405 games</b> (1.6 MB) · confirmed</div>
+      <div><span class="t">18:12</span>Network was unreachable for 2 min · retried, nothing lost</div>
+      <div><span class="t">17:02</span>Farm switched this computer to <b>gen18</b> · downloaded TF17-1024 (90 MB, checksum OK)</div>
+      <div><span class="t">17:01</span>Engine check: bench 811204 nodes · matches</div>
+      <div><span class="t">16:55</span>Limits changed here: 12 threads, 17:00–08:00</div>
+    </div>
+  </section>
+  <section class="card">
+    <div class="card-head"><h2>This computer</h2></div>
+    <dl class="kv">
+      <dt>Joined as</dt><dd>desktop-2</dd>
+      <dt>Farm</dt><dd class="mono">farm.ironrook.dev</dd>
+      <dt>Processor</dt><dd>Ryzen 7 5800X · 16 threads · AVX2 build</dd>
+      <dt>Engine</dt><dd>IronRook 1.3.0 · checked</dd>
+      <dt>IronFarm</dt><dd>0.1.0 · up to date</dd>
+      <dt>Data folder</dt><dd class="mono">C:\ProgramData\IronFarm</dd>
+    </dl>
+    <p class="muted small" style="margin:.9rem 0 .6rem">The farm can choose what this computer runs (which games, which net) within your limits. It cannot run anything else here.</p>
+    <button class="btn danger small">Stop and leave the farm…</button>
+  </section>
+</div>
+
+<footer class="foot"><span>Same as <code>ironfarm status</code> · this page is only reachable from this computer</span><span>http://localhost:7979</span></footer>
+</div>
+
+<script src="farm.js"></script>
+<script>
+  const th = document.getElementById("th"), tho = document.getElementById("tho");
+  th.addEventListener("input", () => (tho.textContent = `${th.value} of 16`));
+  // Sample data: today's hourly rate (made up for the mockup); 0 outside 22:00-08:00 is the owner's limit.
+  const day = new Date(2026, 11, 28, 0, 0);
+  const v = Farm.sample(19, 2.9e6, 0.12, 5);
+  const pts = v.map((y, h) => ({ x: new Date(+day + h * 3600e3), y: h >= 8 && h < 17 ? 0 : y }));
+  Farm.lineChart(document.getElementById("rate-today"), pts, {
+    title: "Positions per hour today on this computer",
+    height: 285,
+    yFmt: (y) => (y ? `${(y / 1e6).toFixed(1)}M` : "0"),
+    xTick: [0, 6, 12, 18].map((h) => ({ t: new Date(+day + h * 3600e3), label: `${String(h).padStart(2, "0")}:00` })),
+    xTip: (x) => `${String(x.getHours()).padStart(2, "0")}:00`,
+    yTip: (y) => (y ? `${(y / 1e6).toFixed(2)}M positions/h` : "Paused (outside allowed hours)"),
+  });
+</script>
+</body>
+</html>
