@@ -1,0 +1,28 @@
+# The farm server behind a Cloudflare Tunnel. No port is opened on the host:
+# visitors and machines reach it only through the tunnel.
+#
+# In this folder: ironfarm.toml (settings), .env (secrets, chmod 600) and src/
+# (a clone of this repository). Start or update with:
+#   git -C src pull && docker compose up -d --build
+services:
+  ironfarm:
+    build: ./src
+    image: ironfarm:local
+    command: ["server", "--config", "/etc/ironfarm/ironfarm.toml"]
+    user: "${UID_GID:-1000:1000}"
+    volumes:
+      - ./data:/data
+      - ./ironfarm.toml:/etc/ironfarm/ironfarm.toml:ro
+    environment:
+      IRONFARM_TURNSTILE_SECRET: ${IRONFARM_TURNSTILE_SECRET:-}
+      HF_TOKEN: ${HF_TOKEN:-}
+      IRONFARM_MATRIX_TOKEN: ${IRONFARM_MATRIX_TOKEN:-}
+    restart: unless-stopped
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}
+    depends_on: [ironfarm]
+    restart: unless-stopped

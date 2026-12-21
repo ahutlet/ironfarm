@@ -1,0 +1,8 @@
+# The farm server's settings (no secrets here: those go in .env).
+listen = "0.0.0.0:8080"          # inside the container; the tunnel points at http://ironfarm:8080
+data_dir = "/data"
+public_url = "https://farm.example.org"
+poll_seconds = 60
+# Cloudflare Turnstile on the login form: the widget's site key (public).
+# Its secret goes in .env as IRONFARM_TURNSTILE_SECRET.
+turnstile_site_key = ""
