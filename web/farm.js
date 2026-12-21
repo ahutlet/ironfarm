@@ -48,6 +48,7 @@
     working: ["good", "✓", "Working"], idle: ["idle", "☾", "Idle"], paused: ["idle", "Ⅱ", "Paused"],
     quiet: ["warning", "!", "Quiet"], offline: ["critical", "×", "Offline"],
     active: ["run", "▶", "Running"], ended: ["idle", "■", "Finished"],
+    preparing: ["run", "…", "Preparing"], failed: ["critical", "×", "Could not start"],
   };
   const chip = (key, label) => {
     const [cls, icon, word] = STATUS[key] || ["idle", "•", key];

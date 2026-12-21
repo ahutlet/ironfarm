@@ -6,6 +6,7 @@ pub mod auth;
 pub mod push;
 pub mod db;
 pub mod web;
+pub mod github;
 
 use crate::proto::{self, EngineRef, Hello, HelloReply, Job, NetRef, UploadReply};
 use anyhow::{Context, Result};
@@ -156,24 +157,24 @@ async fn hello(State(app): State<Shared>, h: HeaderMap, Json(m): Json<Hello>) ->
             let plats = proto::platforms(&m.os, &m.arch, &m.flags);
             let engine = plats.iter().find_map(|p| {
                 c.query_row(
-                    "SELECT sha256, bytes FROM files WHERE kind = 'engine' AND version = ?1 AND platform = ?2",
+                    "SELECT sha256, bytes, url FROM files WHERE kind = 'engine' AND version = ?1 AND platform = ?2",
                     params![run.engine_version, p],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<String>>(2)?)),
                 )
                 .optional()
                 .ok()
                 .flatten()
             });
-            let net = c.query_row("SELECT name, bytes FROM files WHERE sha256 = ?1", [&run.net_sha], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            let net = c.query_row("SELECT name, bytes, url FROM files WHERE sha256 = ?1", [&run.net_sha], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<String>>(2)?))
             })?;
             match engine {
-                Some((sha, bytes)) => Some(Job {
+                Some((sha, bytes, url)) => Some(Job {
                     run: run.name.clone(),
                     nodes: run.nodes as u32,
                     options: run.options.clone(),
-                    engine: EngineRef { version: run.engine_version.clone(), sha256: sha, bytes: bytes as u64, bench: run.bench as u64 },
-                    net: NetRef { name: net.0, sha256: run.net_sha.clone(), bytes: net.1 as u64 },
+                    engine: EngineRef { version: run.engine_version.clone(), sha256: sha, bytes: bytes as u64, bench: run.bench as u64, url },
+                    net: NetRef { name: net.0, sha256: run.net_sha.clone(), bytes: net.1 as u64, url: net.2 },
                 }),
                 None => {
                     message = Some(format!(
@@ -255,7 +256,14 @@ async fn file(State(app): State<Shared>, h: HeaderMap, Path(sha): Path<String>) 
     if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(bad("not a file id"));
     }
-    let path = app.cfg.data_dir.join("files").join(&sha);
+    let dir = app.cfg.data_dir.join("files");
+    let path = dir.join(&sha);
+    if !path.exists() {
+        // A GitHub file the farm has not kept yet: fetch it now, then serve it.
+        let url: Option<String> = app.db.lock().unwrap().query_row("SELECT url FROM files WHERE sha256 = ?1", [&sha], |r| r.get(0)).optional()?.flatten();
+        let url = url.ok_or(ApiError(StatusCode::NOT_FOUND, "no such file".into()))?;
+        github::download(&url, &sha, &dir).await.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    }
     let f = tokio::fs::File::open(&path).await.map_err(|_| ApiError(StatusCode::NOT_FOUND, "no such file".into()))?;
     let len = f.metadata().await.map_err(anyhow::Error::from)?.len();
     let stream = tokio_util_stream(f);

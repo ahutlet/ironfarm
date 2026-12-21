@@ -47,6 +47,9 @@ pub struct EngineRef {
     pub bytes: u64,
     /// Node count `ironrook bench EvalFile=<net>` must print.
     pub bench: u64,
+    /// Where to download it (GitHub); the farm serves it when this fails.
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -54,6 +57,8 @@ pub struct NetRef {
     pub name: String,
     pub sha256: String,
     pub bytes: u64,
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

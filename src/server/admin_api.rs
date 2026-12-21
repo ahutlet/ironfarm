@@ -3,6 +3,8 @@
 
 use super::{ApiError, Shared, bad, db};
 use crate::proto::{self, Hello};
+#[allow(unused_imports)]
+use crate::proto as _proto;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -29,6 +31,7 @@ pub fn routes() -> Router<Shared> {
         .route("/keys", get(keys).post(new_key))
         .route("/keys/{name}/revoke", post(revoke_key))
         .route("/files", get(files).post(add_file).layer(DefaultBodyLimit::max(1 << 30)))
+        .route("/github", get(github))
         .route("/rate", get(rate))
         .route("/events", get(events))
         .route("/users", get(super::auth::users).post(super::auth::add_user))
@@ -140,7 +143,7 @@ async fn runs(State(app): State<Shared>, h: HeaderMap) -> Result<Json<Value>, Ap
     admin(&app, &h)?;
     let c = app.db.lock().unwrap();
     let mut st = c.prepare(
-        "SELECT r.name, r.state, r.created, r.ended, r.nodes, r.options, r.engine_version, f.name,
+        "SELECT r.name, r.state, r.created, r.ended, r.nodes, r.options, r.engine_version, f.name, r.note,
            COALESCE(SUM(s.positions), 0), COALESCE(SUM(s.games), 0), COUNT(s.machine_id), COALESCE(SUM(s.bytes), 0), COALESCE(SUM(s.backed_up), 0)
          FROM runs r JOIN files f ON f.sha256 = r.net_sha LEFT JOIN sent s ON s.run_id = r.id GROUP BY r.id ORDER BY r.id DESC",
     )?;
@@ -148,9 +151,9 @@ async fn runs(State(app): State<Shared>, h: HeaderMap) -> Result<Json<Value>, Ap
         Ok(json!({
             "name": r.get::<_, String>(0)?, "state": r.get::<_, String>(1)?, "created": r.get::<_, i64>(2)?,
             "ended": r.get::<_, Option<i64>>(3)?, "nodes": r.get::<_, i64>(4)?, "options": r.get::<_, String>(5)?,
-            "engine": r.get::<_, String>(6)?, "net": r.get::<_, String>(7)?, "positions": r.get::<_, i64>(8)?,
-            "games": r.get::<_, i64>(9)?, "machines": r.get::<_, i64>(10)?, "bytes": r.get::<_, i64>(11)?,
-            "backed_up_bytes": r.get::<_, i64>(12)?,
+            "engine": r.get::<_, String>(6)?, "net": r.get::<_, String>(7)?, "note": r.get::<_, Option<String>>(8)?, "positions": r.get::<_, i64>(9)?,
+            "games": r.get::<_, i64>(10)?, "machines": r.get::<_, i64>(11)?, "bytes": r.get::<_, i64>(12)?,
+            "backed_up_bytes": r.get::<_, i64>(13)?,
         }))
     })?;
     Ok(Json(Value::Array(rows.collect::<Result<_, _>>()?)))
@@ -159,10 +162,12 @@ async fn runs(State(app): State<Shared>, h: HeaderMap) -> Result<Json<Value>, Ap
 #[derive(Deserialize)]
 struct NewRun {
     name: String,
-    /// The net: its sha256 or its name among uploaded nets.
+    /// A net on IronRook's `nets` release (e.g. TF16-1024), or an uploaded net's name or checksum.
     net: String,
+    /// An IronRook release tag (e.g. v1.2.2), or the version of uploaded builds.
     engine: String,
-    bench: u64,
+    /// The bench node count; measured by the farm when left out.
+    bench: Option<u64>,
     #[serde(default = "five_thousand")]
     nodes: u32,
     #[serde(default)]
@@ -170,33 +175,109 @@ struct NewRun {
 }
 fn five_thousand() -> u32 { 5000 }
 
+fn upsert_file(c: &rusqlite::Connection, kind: &str, name: &str, platform: Option<&str>, version: Option<&str>, a: &super::github::Asset) -> rusqlite::Result<usize> {
+    c.execute(
+        "INSERT INTO files (sha256, kind, name, platform, version, bytes, added, url) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT (sha256) DO UPDATE SET url = ?8",
+        params![a.sha256, kind, name, platform, version, a.bytes as i64, db::now(), a.url],
+    )
+}
+
+/// Starts a run: the engine builds and the net come from IronRook's GitHub
+/// releases (uploaded files still work for experiments). The run is
+/// "preparing" while the farm downloads them and measures the bench; then it
+/// becomes the active run and the machines switch to it.
 async fn new_run(State(app): State<Shared>, h: HeaderMap, Json(r): Json<NewRun>) -> Result<Json<Value>, ApiError> {
     admin(&app, &h)?;
     if r.name.is_empty() || !r.name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) {
         return Err(bad("run names use letters, digits, '-' and '_'"));
     }
-    let c = app.db.lock().unwrap();
-    let net: String = c
-        .query_row(
-            "SELECT sha256 FROM files WHERE kind = 'net' AND (sha256 = ?1 OR name = ?1) ORDER BY added DESC LIMIT 1",
-            [&r.net],
-            |x| x.get(0),
+    // Look the net and the builds up on GitHub first (two quick requests).
+    let gh_net = super::github::nets().await.ok().and_then(|v| v.into_iter().find(|a| a.name == r.net || a.sha256 == r.net));
+    let gh_builds = super::github::builds(&r.engine).await.ok();
+    let net_sha = {
+        let c = app.db.lock().unwrap();
+        let net_sha = match &gh_net {
+            Some(a) => { upsert_file(&c, "net", &a.name, None, None, a)?; a.sha256.clone() }
+            None => c
+                .query_row("SELECT sha256 FROM files WHERE kind = 'net' AND (sha256 = ?1 OR name = ?1) ORDER BY added DESC LIMIT 1", [&r.net], |x| x.get(0))
+                .optional()?
+                .ok_or_else(|| bad(format!("no net called {} on IronRook's nets release (or uploaded)", r.net)))?,
+        };
+        match &gh_builds {
+            Some(builds) => for (plat, a) in builds { upsert_file(&c, "engine", "ironrook", Some(plat), Some(&r.engine), a)?; },
+            None => {
+                let n: i64 = c.query_row("SELECT COUNT(*) FROM files WHERE kind = 'engine' AND version = ?1", [&r.engine], |x| x.get(0))?;
+                if n == 0 { return Err(bad(format!("no IronRook release {} with builds on GitHub (or uploaded)", r.engine))); }
+            }
+        }
+        c.execute(
+            "INSERT INTO runs (name, net_sha, engine_version, bench, nodes, options, state, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'preparing', ?7)",
+            params![r.name, net_sha, r.engine, r.bench.unwrap_or(0) as i64, r.nodes, r.options, db::now()],
         )
-        .optional()?
-        .ok_or_else(|| bad(format!("no uploaded net called {} (ironfarm admin files add ...)", r.net)))?;
-    let engines: i64 = c.query_row("SELECT COUNT(*) FROM files WHERE kind = 'engine' AND version = ?1", [&r.engine], |x| x.get(0))?;
-    if engines == 0 {
-        return Err(bad(format!("no IronRook {} builds uploaded (ironfarm admin files add ... --kind engine)", r.engine)));
+        .map_err(|e| if e.to_string().contains("UNIQUE") { bad(format!("a run called {} exists", r.name)) } else { e.into() })?;
+        db::event(&c, "info", &format!("run {} preparing: IronRook {}, net {}", r.name, r.engine, r.net));
+        net_sha
+    };
+    tokio::spawn(prepare(app.clone(), r.name.clone(), r.engine.clone(), net_sha, r.bench));
+    Ok(Json(json!({ "name": r.name, "state": "preparing" })))
+}
+
+/// Downloads the net and a build this server can run, measures the bench
+/// (unless given), then makes the run active.
+async fn prepare(app: Shared, name: String, engine: String, net_sha: String, bench: Option<u64>) {
+    let result: anyhow::Result<u64> = async {
+        let dir = app.cfg.data_dir.join("files");
+        let flags = crate::client::sys::flags();
+        let plats = proto::platforms(crate::client::sys::os(), crate::client::sys::arch(), &flags);
+        let (net_url, build) = {
+            let c = app.db.lock().unwrap();
+            let net_url: Option<String> = c.query_row("SELECT url FROM files WHERE sha256 = ?1", [&net_sha], |x| x.get(0))?;
+            let build = plats.iter().find_map(|p| {
+                c.query_row("SELECT sha256, url FROM files WHERE kind = 'engine' AND version = ?1 AND platform = ?2", params![engine, p],
+                    |x| Ok((x.get::<_, String>(0)?, x.get::<_, Option<String>>(1)?))).optional().ok().flatten()
+            });
+            (net_url, build)
+        };
+        let net = match net_url { Some(u) => super::github::download(&u, &net_sha, &dir).await?, None => dir.join(&net_sha) };
+        let Some((sha, url)) = build else {
+            return bench.ok_or_else(|| anyhow::anyhow!("no build of IronRook {engine} runs on this server to measure the bench; give --bench"));
+        };
+        let exe = match url { Some(u) => super::github::download(&u, &sha, &dir).await?, None => dir.join(&sha) };
+        let out = tokio::time::timeout(std::time::Duration::from_secs(600),
+            tokio::process::Command::new(&exe).arg("bench").arg(format!("EvalFile={}", net.display())).output()).await??;
+        let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+        let measured: u64 = text.lines().rev().find_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            w.windows(2).find(|p| p[1] == "nodes").and_then(|p| p[0].parse().ok())
+        }).ok_or_else(|| anyhow::anyhow!("bench printed no node count"))?;
+        if let Some(b) = bench { if b != measured { anyhow::bail!("bench is {measured} here, not {b}"); } }
+        Ok(measured)
+    }.await;
+    let c = app.db.lock().unwrap();
+    match result {
+        Ok(b) => {
+            let now = db::now();
+            let _ = c.execute("UPDATE runs SET state = 'ended', ended = ?1 WHERE state IN ('active', 'paused')", [now]);
+            let _ = c.execute("UPDATE runs SET state = 'active', bench = ?1 WHERE name = ?2", params![b as i64, name]);
+            db::event(&c, "info", &format!("run {name} started (bench {b})"));
+        }
+        Err(e) => {
+            let _ = c.execute("UPDATE runs SET state = 'failed', note = ?1 WHERE name = ?2", params![format!("{e:#}"), name]);
+            db::event(&c, "warning", &format!("run {name} could not start: {e:#}"));
+        }
     }
-    let now = db::now();
-    c.execute("UPDATE runs SET state = 'ended', ended = ?1 WHERE state IN ('active', 'paused')", [now])?;
-    c.execute(
-        "INSERT INTO runs (name, net_sha, engine_version, bench, nodes, options, state, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7)",
-        params![r.name, net, r.engine, r.bench as i64, r.nodes, r.options, now],
-    )
-    .map_err(|e| if e.to_string().contains("UNIQUE") { bad(format!("a run called {} exists", r.name)) } else { e.into() })?;
-    db::event(&c, "info", &format!("run {} started", r.name));
-    Ok(Json(json!({ "name": r.name, "state": "active" })))
+}
+
+/// IronRook's releases with builds, and its nets, for the new-run form.
+async fn github(State(app): State<Shared>, h: HeaderMap) -> Result<Json<Value>, ApiError> {
+    admin(&app, &h)?;
+    let releases = super::github::releases().await.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    let nets = super::github::nets().await.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!({
+        "releases": releases.iter().map(|(t, p)| json!({ "tag": t, "platforms": p })).collect::<Vec<_>>(),
+        "nets": nets.iter().map(|a| json!({ "name": a.name, "bytes": a.bytes, "sha256": a.sha256 })).collect::<Vec<_>>(),
+    })))
 }
 
 async fn run_action(State(app): State<Shared>, h: HeaderMap, Path((name, action)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {

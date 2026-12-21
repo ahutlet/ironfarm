@@ -136,7 +136,7 @@ pub async fn run(cmd: Admin) -> Result<()> {
             }
             AdminRuns::New { name, net, engine, bench, nodes, options } => {
                 api.post("/runs", json!({ "name": name, "net": net, "engine": engine, "bench": bench, "nodes": nodes, "options": options })).await?;
-                println!("Run {name} started. Every machine switches to it after its current games; the previous run's data stays.");
+                println!("Run {name} is preparing: the farm downloads IronRook {engine} and the net from GitHub and measures the bench,\nthen every machine switches to it after its current games. Watch it with: ironfarm admin runs list");
             }
             AdminRuns::Pause { name } => { api.post(&format!("/runs/{name}/pause"), json!({})).await?; println!("{name} paused on every machine."); }
             AdminRuns::Resume { name } => { api.post(&format!("/runs/{name}/resume"), json!({})).await?; println!("{name} resumed."); }

@@ -218,8 +218,8 @@ impl Worker {
         if self.restart_after.is_some_and(|t| Instant::now() < t) {
             return Ok(());
         }
-        let engine = self.fetch(&job.engine.sha256, job.engine.bytes, &format!("IronRook {}", job.engine.version)).await?;
-        let net = self.fetch(&job.net.sha256, job.net.bytes, &job.net.name).await?;
+        let engine = self.fetch(&job.engine.sha256, job.engine.bytes, job.engine.url.as_deref(), &format!("IronRook {}", job.engine.version)).await?;
+        let net = self.fetch(&job.net.sha256, job.net.bytes, job.net.url.as_deref(), &job.net.name).await?;
         let pair = (job.engine.sha256.clone(), job.net.sha256.clone());
         if !self.checked.contains(&pair) {
             match bench(&engine, &net).await {
@@ -261,21 +261,39 @@ impl Worker {
         Ok(())
     }
 
-    /// A file from the farm, downloaded once into files/<sha256> and checked.
-    async fn fetch(&self, sha: &str, bytes: u64, what: &str) -> Result<PathBuf> {
+    /// A file, downloaded once into files/<sha256> and checked: from GitHub
+    /// when the job gives a link, else (or when that fails) from the farm.
+    async fn fetch(&self, sha: &str, bytes: u64, url: Option<&str>, what: &str) -> Result<PathBuf> {
         let path = self.dir.join("files").join(sha);
         if path.exists() {
             return Ok(path);
         }
         log(&format!("Downloading {what} ({:.1} MB)", bytes as f64 / 1e6));
-        let r = self.http.get(format!("{}/api/v1/files/{sha}", self.cfg.server)).bearer_auth(&self.cfg.key).send().await?;
-        if !r.status().is_success() {
-            bail!("downloading {what}: the farm answered {}", r.status());
+        let mut body = None;
+        if let Some(u) = url {
+            match self.http.get(u).send().await.and_then(|r| r.error_for_status()) {
+                Ok(r) => match r.bytes().await {
+                    Ok(b) if proto::sha256_hex(&b) == sha => body = Some(b),
+                    Ok(_) => log(&format!("{what} from GitHub did not match its checksum; trying the farm")),
+                    Err(e) => log(&format!("{what} from GitHub failed ({e}); trying the farm")),
+                },
+                Err(e) => log(&format!("{what} from GitHub failed ({e}); trying the farm")),
+            }
         }
-        let body = r.bytes().await?;
-        if proto::sha256_hex(&body) != sha {
-            bail!("downloading {what}: checksum does not match; not using it");
-        }
+        let body = match body {
+            Some(b) => b,
+            None => {
+                let r = self.http.get(format!("{}/api/v1/files/{sha}", self.cfg.server)).bearer_auth(&self.cfg.key).send().await?;
+                if !r.status().is_success() {
+                    bail!("downloading {what}: the farm answered {}", r.status());
+                }
+                let b = r.bytes().await?;
+                if proto::sha256_hex(&b) != sha {
+                    bail!("downloading {what}: checksum does not match; not using it");
+                }
+                b
+            }
+        };
         let tmp = path.with_extension("part");
         std::fs::write(&tmp, &body)?;
         #[cfg(unix)]

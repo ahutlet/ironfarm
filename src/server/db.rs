@@ -43,6 +43,10 @@ CREATE TABLE IF NOT EXISTS login_failures (ip TEXT NOT NULL, at INTEGER NOT NULL
 pub fn open(path: &std::path::Path) -> Result<Connection> {
     let c = Connection::open(path)?;
     c.execute_batch(SCHEMA)?;
+    // Columns added after 0.1 (ignored when they exist).
+    for (table, col) in [("files", "url TEXT"), ("runs", "note TEXT")] {
+        let _ = c.execute(&format!("ALTER TABLE {table} ADD COLUMN {col}"), []);
+    }
     Ok(c)
 }
 

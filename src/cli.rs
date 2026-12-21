@@ -261,19 +261,19 @@ pub enum AdminRuns {
     /// List runs, newest first.
     List(Output),
     /// Start a new run; every machine switches to it after its current games.
-    #[command(after_help = "Example:\n  ironfarm admin runs new gen18 --net TF17-1024 --engine 1.3.0 --bench 811204 --options \"unique_starts=1 plausible=50\"\n\nThe net and the engine builds must be uploaded first (ironfarm admin files add).\n--bench is what `ironrook bench EvalFile=<net>` prints; every machine checks its build against it.")]
+    #[command(after_help = "Example:\n  ironfarm admin runs new gen18 --engine v1.2.2 --net TF17-1024 --options \"unique_starts=1 plausible=50\"\n\nThe builds come from that IronRook release on GitHub and the net from its nets release; the farm\ndownloads them, measures the bench, then switches every machine over. `runs list` shows progress.")]
     New {
         /// The run's name, e.g. gen18.
         name: String,
-        /// The net's name (or checksum) among the uploaded nets.
+        /// A net on IronRook's nets release, e.g. TF17-1024.
         #[arg(long)]
         net: String,
-        /// The IronRook version to run, e.g. 1.3.0.
+        /// The IronRook release to run, e.g. v1.2.2 (its builds come from GitHub).
         #[arg(long)]
         engine: String,
-        /// The node count `ironrook bench EvalFile=<net>` prints.
+        /// The bench node count; the farm measures it when left out.
         #[arg(long)]
-        bench: u64,
+        bench: Option<u64>,
         /// Nodes searched for every move.
         #[arg(long, default_value_t = 5000)]
         nodes: u32,

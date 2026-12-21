@@ -209,11 +209,10 @@
 
   // ---------- runs and files
   async function runs() {
-    const [rs, files] = await Promise.all([api("/runs"), api("/files")]);
-    const nets = files.filter((f) => f.kind === "net"), engines = [...new Set(files.filter((f) => f.kind === "engine").map((f) => f.version))];
+    const [rs, files, gh] = await Promise.all([api("/runs"), api("/files"), api("/github").catch((e) => ({ error: e.message, releases: [], nets: [] }))]);
     lastRun = rs[0];
     const rows = rs.map((r) => `<tr><td><b>${esc(r.name)}</b><span class="sub">${F.num(r.nodes)} nodes${r.options ? ` · ${esc(r.options)}` : ""}</span></td>
-      <td>${F.chip(r.state)}</td><td>${esc(r.net)}</td><td>${esc(r.engine)}</td><td class="r">${F.short(r.positions)}</td><td class="r">${F.short(r.games)}</td>
+      <td>${F.chip(r.state)}${r.note ? `<span class="sub">${esc(r.note)}</span>` : ""}</td><td>${esc(r.net)}</td><td>${esc(r.engine)}</td><td class="r">${F.short(r.positions)}</td><td class="r">${F.short(r.games)}</td>
       <td class="hide-sm">${F.date(r.created)}${r.ended ? ` – ${F.date(r.ended)}` : " →"}</td><td class="r">${r.machines}</td>
       <td>${r.state === "active" ? `<button class="btn quiet small" data-run="${esc(r.name)}" data-act="pause">Pause</button>` : r.state === "paused" ? `<button class="btn quiet small" data-run="${esc(r.name)}" data-act="resume">Resume</button>` : ""}</td></tr>`).join("");
     const fileRows = files.map((f) => `<tr><td>${esc(f.name)}</td><td>${esc(f.kind)}</td><td>${esc(f.platform || "—")}</td><td>${esc(f.version || "—")}</td>
@@ -222,26 +221,27 @@
       `<button class="btn primary" id="new-run-btn">New run</button>`) + `
       <section class="panel" id="new-run" hidden style="margin-bottom:1rem">
         <div class="card-head" style="display:flex;justify-content:space-between;margin-bottom:.8rem"><h2>New run</h2><button class="btn quiet" type="button" id="new-run-cancel">Cancel</button></div>
-        ${!nets.length || !engines.length ? `<p class="muted">Upload a net and at least one IronRook build first (below).</p>` : `
+        ${gh.error ? `<p class="error">Could not read IronRook's releases from GitHub: ${esc(gh.error)}</p>` : `
         <form id="run-form"><div class="form-grid">
           <label class="field"><span>Name</span><input name="name" required pattern="[A-Za-z0-9_-]+" placeholder="gen18"></label>
-          <label class="field"><span>Net</span><select name="net">${nets.map((n) => `<option value="${esc(n.sha256)}">${esc(n.name)} (${F.bytes(n.bytes)})</option>`).join("")}</select></label>
-          <label class="field"><span>IronRook version</span><select name="engine">${engines.map((v) => `<option>${esc(v)}</option>`).join("")}</select></label>
-          <label class="field"><span>Bench</span><input name="bench" required inputmode="numeric" pattern="[0-9]+" placeholder="811204"><div class="hint">What <code>ironrook bench EvalFile=&lt;net&gt;</code> prints. Every machine checks its build against it.</div></label>
+          <label class="field"><span>IronRook release</span><select name="engine">${gh.releases.map((r) => `<option value="${esc(r.tag)}">${esc(r.tag)} (${esc(r.platforms.join(", "))})</option>`).join("")}</select><div class="hint">Its builds for each kind of machine come from GitHub.</div></label>
+          <label class="field"><span>Net</span><select name="net">${gh.nets.map((n) => `<option value="${esc(n.name)}">${esc(n.name)} (${F.bytes(n.bytes)})</option>`).join("")}</select><div class="hint">From IronRook's nets release.</div></label>
           <label class="field"><span>Nodes per move</span><input name="nodes" value="${lastRun ? lastRun.nodes : 5000}" inputmode="numeric" pattern="[0-9]+"></label>
         </div>
         <label class="field"><span>Other datagen options</span><input name="options" class="mono" value="${esc(lastRun ? lastRun.options : "unique_starts=1")}"><div class="hint">Passed to <code>ironrook datagen</code> as they are.</div></label>
-        <div class="btn-row"><button class="btn primary">Start run</button><span class="error" id="run-err"></span></div></form>`}
+        <div class="btn-row"><button class="btn primary">Start run</button><span class="error" id="run-err"></span></div>
+        <div class="hint">The farm downloads the builds and the net, measures the bench, then switches every machine over (shown as Preparing until then).</div></form>`}
       </section>
       <section class="card">${rs.length ? `<div class="table-wrap"><table><thead><tr><th>Run</th><th>Status</th><th>Net</th><th>Engine</th><th class="r">Positions</th><th class="r">Games</th><th class="hide-sm">Dates</th><th class="r">Machines</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : empty("No runs yet.")}</section>
-      <div class="head" style="margin-top:2rem"><div><h1 style="font-size:1.25rem">Nets and IronRook builds</h1><p>Machines download these only from the farm and check their checksums.</p></div></div>
+      <div class="head" style="margin-top:2rem"><div><h1 style="font-size:1.25rem">Builds and nets in use</h1><p>From IronRook's GitHub releases. Machines download them from GitHub (the farm keeps a copy) and check every checksum.</p></div></div>
       <section class="card">${files.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Kind</th><th>Platform</th><th>Version</th><th class="r">Size</th><th class="hide-sm">Checksum</th><th class="hide-sm">Added</th></tr></thead><tbody>${fileRows}</tbody></table></div>` : empty("Nothing uploaded yet.")}
+        <details style="margin-top:1rem"><summary class="muted small" style="cursor:pointer">Upload a custom build or net (for experiments)</summary>
         <form id="file-form" style="margin-top:1rem"><div class="form-grid">
           <label class="field"><span>File</span><input type="file" name="file" required></label>
           <label class="field"><span>Kind</span><select name="kind"><option value="net">Net</option><option value="engine">IronRook build</option></select></label>
           <label class="field" data-engine hidden><span>Platform</span><select name="platform"><option>linux-avx512</option><option>linux-avx2</option><option>linux-arm64</option><option>windows-avx2</option><option>macos-arm64</option></select></label>
           <label class="field" data-engine hidden><span>Version</span><input name="version" placeholder="1.3.0"></label>
-        </div><div class="btn-row"><button class="btn">Upload</button><span class="muted small" id="file-msg"></span></div></form>
+        </div><div class="btn-row"><button class="btn">Upload</button><span class="muted small" id="file-msg"></span></div></form></details>
       </section>`;
     const panel = document.getElementById("new-run");
     document.getElementById("new-run-btn").onclick = () => (panel.hidden = false);
@@ -250,7 +250,7 @@
     if (rf) rf.onsubmit = async (e) => {
       e.preventDefault();
       const d = Object.fromEntries(new FormData(rf));
-      try { await api("/runs", { json: { name: d.name, net: d.net, engine: d.engine, bench: +d.bench, nodes: +d.nodes, options: d.options } }); refresh(false); }
+      try { await api("/runs", { json: { name: d.name, net: d.net, engine: d.engine, nodes: +d.nodes, options: d.options } }); refresh(false); }
       catch (err) { document.getElementById("run-err").textContent = err.message; }
     };
     app.querySelectorAll("[data-run]").forEach((b) => (b.onclick = async () => { await api(`/runs/${encodeURIComponent(b.dataset.run)}/${b.dataset.act}`, { json: {} }); refresh(false); }));
