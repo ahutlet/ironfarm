@@ -6,3 +6,9 @@ poll_seconds = 60
 # Cloudflare Turnstile on the login form: the widget's site key (public).
 # Its secret goes in .env as IRONFARM_TURNSTILE_SECRET.
 turnstile_site_key = ""
+
+# Backups to Hugging Face: the dataset (user/name). The token goes in .env as
+# HF_TOKEN. Without both, nothing leaves the farm.
+# hf_repo = "user/dataset"
+# backup_time = "03:00"          # every night, in the server's time zone
+# free_at_percent = 90           # above this disk use, games already verified on Hugging Face are freed

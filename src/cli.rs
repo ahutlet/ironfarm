@@ -26,7 +26,7 @@ On a machine that makes data:
   leave     Stop, disconnect from the farm and forget the key
 
 For the farm's owner:
-  admin     Manage the farm: machines, runs, keys, files, users, backups
+  admin     Manage the farm: machines, runs, keys, data, backups, users
   server    Run the farm server
 
 Every command has its own help: ironfarm <command> --help

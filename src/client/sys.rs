@@ -81,7 +81,7 @@ pub fn host_name() -> String {
 }
 
 /// True when running on battery (Linux: a battery present and no mains online;
-/// macOS: pmset). Windows: not detected in 0.1 (treated as mains).
+/// macOS: pmset). Windows: not detected yet (treated as mains).
 pub fn on_battery() -> bool {
     if cfg!(target_os = "linux") {
         let Ok(dir) = std::fs::read_dir("/sys/class/power_supply") else { return false };

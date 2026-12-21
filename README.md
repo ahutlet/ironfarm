@@ -4,45 +4,111 @@ IronFarm runs [IronRook](https://github.com/ahutlet/IronRook)'s self-play data
 generation on many machines and collects the games in one place, so the
 engine's nets can be trained on them. It is one program with three roles: a
 **client** on every machine that makes data, a **server** that receives and
-keeps the games, and **`ironfarm admin`** for the farm's owner, plus a
-dashboard in the browser.
+keeps the games and backs them up to Hugging Face, and **`ironfarm admin`**
+for the farm's owner, plus a dashboard in the browser that also works as a
+phone app with notifications.
 
-**Status: in development.** Version 0.1 (data generation) is being built; the
-page designs are in [design/mockups](design/mockups).
+Version 1.0. The client runs on Linux, Windows and macOS, or in Docker; the
+server runs on Linux, usually in Docker behind a Cloudflare Tunnel, so it
+needs no open ports.
+
+## Adding a machine
+
+The farm's owner makes a key on the dashboard (**Keys**) or with
+`ironfarm admin keys new <name>`, which prints these lines with the key and
+the farm's address filled in:
+
+```sh
+# Linux and macOS: installs ironfarm, joins, and starts it with the computer
+curl -fsSL https://farm.example.org/install.sh | sh -s -- join if_...
+
+# Windows (PowerShell)
+irm https://farm.example.org/install.ps1 | iex; ironfarm join if_... --server https://farm.example.org; ironfarm service install
+
+# Docker
+docker run -d --name ironfarm --restart unless-stopped -e IRONFARM_KEY=if_... \
+  -e IRONFARM_SERVER=https://farm.example.org -v ironfarm:/data ghcr.io/ahutlet/ironfarm:1
+```
+
+The installers download the newest release from GitHub and check its SHA-256
+before installing it. The builds are also on the
+[releases page](https://github.com/ahutlet/ironfarm/releases).
+
+On the machine:
+
+| Command | What it does |
+|---|---|
+| `ironfarm status` | what it is running, its rate, what is waiting to be sent |
+| `ironfarm limit --threads 6 --hours 22:00-08:00` | the most it may use (also `--on-battery pause`) |
+| `ironfarm pause --for 2h`, `ironfarm resume` | stop and start again (games in progress are finished first) |
+| `ironfarm ui` | the same in a browser page, on this computer only |
+| `ironfarm service install` | start with the computer (systemd, launchd or Task Scheduler) |
+| `ironfarm logs` | what it did and when |
+| `ironfarm update` | install the newest release from GitHub |
+| `ironfarm leave` | send what is waiting, disconnect and forget the key |
+
+Every command explains itself: `ironfarm <command> --help`.
 
 ## How it works
 
-- **Joining.** A machine joins with a key made on the dashboard
-  (`ironfarm join <key>`). Without a key the program does nothing; a revoked
-  key stops its machines at their next contact.
-- **Working.** The client asks the server what to run (which net, which
-  settings), downloads that IronRook build and net, checks their checksums and
-  bench count, and runs `ironrook datagen` at low priority. Moving the farm to
-  a new net is one change on the dashboard; every machine switches after its
+- **Joining.** A machine joins with a key. Without one the program does
+  nothing; a revoked key stops its machines at their next contact. The farm
+  can only start IronRook's own self-play, within the limits set on the
+  machine: there is no remote shell.
+- **Working.** Every minute the client tells the server what it is doing and
+  gets back what to run: an IronRook release, a net and the run's settings.
+  It downloads the build for its CPU and the net from IronRook's GitHub
+  releases (the farm keeps a copy, used when GitHub cannot be reached),
+  checks their SHA-256 and that `ironrook bench` prints the expected node
+  count, then runs `ironrook datagen` at low priority. Moving the farm to a
+  new release or net is one change on the dashboard; the farm downloads the
+  files and measures the bench itself, then every machine switches after its
   current games.
-- **Limits.** Each machine's owner sets the most threads and the hours the farm
-  may use (`ironfarm limit`). The farm decides what runs within them and cannot
-  run anything other than IronRook's own jobs.
 - **Sending.** Finished games go to the server every few minutes in
-  checksummed batches over HTTPS. A batch stays on the machine until the server
-  confirms it; a dropped connection only delays it.
-- **Keeping.** Every night the server pushes new data to the
-  [IronRook dataset](https://huggingface.co/datasets/alexhutlet/ironrook-data)
-  on Hugging Face and checks each part's size and checksum against the hub.
-  Data is never deleted automatically unless a disk is nearly full, and then
-  only data already verified on Hugging Face.
-- **Watching.** The dashboard shows the farm's rate, each machine and each run;
-  the server can also send messages to a Matrix room when a machine goes quiet,
-  a disk fills up or a check fails.
+  checksummed batches of whole games over HTTPS. A batch stays on the machine
+  until the server confirms it; a dropped connection only delays it.
+- **Keeping.** Every night the server pushes new games to a Hugging Face
+  dataset (IronRook's is
+  [alexhutlet/ironrook-data](https://huggingface.co/datasets/alexhutlet/ironrook-data)),
+  reads the dataset's manifest back, and records a part as backed up only when
+  its size and SHA-256 match the farm's own copy. Nothing is deleted
+  automatically unless the disk is nearly full (90% by default), and then only
+  games already verified on Hugging Face. Everything else is deleted by hand,
+  on the dashboard's **Data** page or with `ironfarm admin data`.
+- **Watching.** The dashboard shows the farm's rate, each machine, each run
+  and the data. Added to a phone's home screen, it sends notifications when a
+  machine goes quiet or offline, the disk fills up or a backup fails, and a
+  summary each morning.
 
-The client runs on Linux, Windows and macOS, or in Docker; the server runs on
-Linux, usually in Docker behind a Cloudflare Tunnel, so it needs no open ports.
+## Running a farm
+
+See [docs/server.md](docs/server.md): a folder with `docker-compose.yml`, a
+settings file and a `.env` with the secrets, then `docker compose up -d`. The
+image is `ghcr.io/ahutlet/ironfarm` (amd64 and arm64).
+
+The owner's commands work from any computer (`ironfarm admin login` once):
+
+```sh
+ironfarm admin status                     # the farm at a glance
+ironfarm admin runs new gen18 --engine v1.2.2 --net TF16-1024 --options "unique_starts=1"
+ironfarm admin keys new desktop-2         # a key, with its install lines
+ironfarm admin machines                   # every machine, its state and rate
+ironfarm admin data list                  # what is on disk and on Hugging Face
+ironfarm admin backups status             # and: ironfarm admin backups push-now
+```
+
+How the client and the server talk is in [docs/protocol.md](docs/protocol.md).
 
 ## Building
 
 ```sh
 cargo build --release      # target/release/ironfarm
+cargo test --release
 ```
+
+Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`: static Linux
+builds (x86-64 and arm64), macOS (Apple silicon and Intel) and Windows with a
+`SHA256SUMS` file, and the Docker image.
 
 ## How this was built
 
