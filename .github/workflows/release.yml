@@ -1,0 +1,123 @@
+name: Release
+
+# Push a tag vX.Y.Z: tests, then builds IronFarm for Linux (static; x86-64 and
+# arm64), macOS (Apple silicon and Intel) and Windows, attaches them with
+# SHA256SUMS to a draft release of that tag, and publishes the Docker image
+# ghcr.io/ahutlet/ironfarm (amd64 and arm64) tagged X.Y.Z, X.Y, X and latest.
+# Write the release notes, then publish the release: install.sh and
+# `ironfarm update` take the newest published release.
+# Run by hand (workflow_dispatch) it builds and checks everything and
+# publishes nothing.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  CARGO_TERM_COLOR: always
+  PUBLISH: ${{ github.event_name == 'push' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl, name: ironfarm-linux-x86_64, run: true }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: ironfarm-linux-arm64, run: true }
+          - { os: macos-15, target: aarch64-apple-darwin, name: ironfarm-macos-arm64, run: true }
+          - { os: macos-15, target: x86_64-apple-darwin, name: ironfarm-macos-x86_64, run: false }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: ironfarm-windows-x86_64.exe, run: true }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: clippy
+      - name: musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Clippy and tests
+        if: matrix.run
+        shell: bash
+        run: |
+          cargo clippy --release --locked --all-targets -- -D warnings
+          cargo test --release --locked
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Check and name
+        shell: bash
+        run: |
+          exe=target/${{ matrix.target }}/release/ironfarm
+          [ -f "$exe.exe" ] && exe="$exe.exe"
+          if [ "${{ matrix.run }}" = true ]; then "$exe" --version; "$exe" --help > /dev/null; fi
+          mkdir -p dist && cp "$exe" "dist/${{ matrix.name }}"
+          if [ "${{ runner.os }}" = Linux ]; then file "dist/${{ matrix.name }}"; ! ldd "dist/${{ matrix.name }}" 2>/dev/null | grep -q '=>'; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/${{ matrix.name }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum ironfarm-* > SHA256SUMS && cat SHA256SUMS
+      - name: Draft release
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag \
+            --title "IronFarm ${TAG#v}" --notes "Builds for Linux, macOS and Windows, with SHA256SUMS. Docker: ghcr.io/ahutlet/ironfarm:${TAG#v}"
+          gh release upload "$TAG" dist/* --clobber
+
+  image:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: env.PUBLISH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/ahutlet/ironfarm
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=sha,enable=${{ github.event_name != 'push' }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: ${{ env.PUBLISH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

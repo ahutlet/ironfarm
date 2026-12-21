@@ -1,0 +1,23 @@
+# The published image (ghcr.io/ahutlet/ironfarm), built by the release
+# workflow from the static release binaries in dist/. Same contents as the
+# Dockerfile at the top of the repository, which builds from source.
+FROM scratch AS bin-amd64
+COPY dist/ironfarm-linux-x86_64 /ironfarm
+FROM scratch AS bin-arm64
+COPY dist/ironfarm-linux-arm64 /ironfarm
+ARG TARGETARCH
+FROM bin-${TARGETARCH} AS bin
+
+FROM debian:bookworm-slim
+LABEL org.opencontainers.image.source="https://github.com/ahutlet/ironfarm" \
+      org.opencontainers.image.description="IronFarm: IronRook's distributed self-play data generation (server and client)" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later"
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 python3-venv \
+ && rm -rf /var/lib/apt/lists/* \
+ && python3 -m venv /opt/hf && /opt/hf/bin/pip install --no-cache-dir "huggingface_hub>=1,<3" zstandard
+ENV PATH=/opt/hf/bin:$PATH IRONFARM_DATA=/data
+COPY tools/hf_push.py /usr/local/share/ironfarm/hf_push.py
+COPY --from=bin --chmod=755 /ironfarm /usr/local/bin/ironfarm
+VOLUME /data
+ENTRYPOINT ["ironfarm"]
+CMD ["run"]

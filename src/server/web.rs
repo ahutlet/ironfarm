@@ -4,7 +4,7 @@
 //! headers; the pages themselves are never cached.
 
 use super::Shared;
-use axum::{Router, http::header, response::IntoResponse, routing::get};
+use axum::{Router, extract::State, http::header, response::IntoResponse, routing::get};
 use std::sync::OnceLock;
 
 pub const CSS: &[u8] = include_bytes!("../../web/farm.css");
@@ -33,6 +33,12 @@ pub fn versioned(kind: &'static str, body: &'static [u8]) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "public, max-age=31536000, immutable")], body)
 }
 
+/// The install scripts, with this farm's address filled in (never cached).
+fn script(app: &super::App, body: &str) -> axum::response::Response {
+    let text = body.replace("{{server}}", app.cfg.public_url.trim_end_matches('/'));
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], text).into_response()
+}
+
 fn asset(kind: &'static str, body: &'static [u8]) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache")], body)
 }
@@ -48,6 +54,8 @@ pub fn routes() -> Router<Shared> {
         .route("/fonts/montserrat.woff2", get(|| async { versioned("font/woff2", include_bytes!("../../web/fonts/montserrat-latin.woff2")) }))
         .route("/manifest.webmanifest", get(|| async { asset("application/manifest+json", include_bytes!("../../web/manifest.webmanifest")) }))
         .route("/sw.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../../web/sw.js")) }))
+        .route("/install.sh", get(|State(app): State<Shared>| async move { script(&app, include_str!("../../web/install.sh")) }))
+        .route("/install.ps1", get(|State(app): State<Shared>| async move { script(&app, include_str!("../../web/install.ps1")) }))
         .route("/icon-192.png", get(|| async { asset("image/png", include_bytes!("../../web/icon-192.png")) }))
         .route("/icon-512.png", get(|| async { asset("image/png", include_bytes!("../../web/icon-512.png")) }))
         .route("/apple-touch-icon.png", get(|| async { asset("image/png", include_bytes!("../../web/apple-touch-icon.png")) }))

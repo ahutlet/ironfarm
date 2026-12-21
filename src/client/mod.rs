@@ -5,6 +5,7 @@ pub mod config;
 pub mod local_ui;
 pub mod service;
 pub mod sys;
+pub mod update;
 mod worker;
 
 use anyhow::{Context, Result};

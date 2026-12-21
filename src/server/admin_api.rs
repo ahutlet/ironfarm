@@ -334,8 +334,8 @@ async fn new_key(State(app): State<Shared>, h: HeaderMap, Json(k): Json<NewKey>)
         "install": {
             "linux": format!("curl -fsSL {url}/install.sh | sh -s -- join {key}"),
             "macos": format!("curl -fsSL {url}/install.sh | sh -s -- join {key}"),
-            "windows": format!("irm {url}/install.ps1 | iex; ironfarm join {key}"),
-            "docker": format!("docker run -d --name ironfarm --restart unless-stopped -e IRONFARM_KEY={key} -e IRONFARM_SERVER={url} -v ironfarm:/data ghcr.io/ahutlet/ironfarm"),
+            "windows": format!("irm {url}/install.ps1 | iex; ironfarm join {key} --server {url}; ironfarm service install"),
+            "docker": format!("docker run -d --name ironfarm --restart unless-stopped -e IRONFARM_KEY={key} -e IRONFARM_SERVER={url} -v ironfarm:/data ghcr.io/ahutlet/ironfarm:1"),
         }
     })))
 }

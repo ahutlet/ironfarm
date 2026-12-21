@@ -29,10 +29,7 @@ fn main() {
         Command::Leave(l) => commands::leave(l.yes),
         Command::Admin(a) => rt.block_on(admin::run(a)),
         Command::Server(s) => rt.block_on(server::run(&s.config)),
-        Command::Update => {
-            println!("Self-update arrives with the first release. Until then, download the newest build from\nhttps://github.com/ahutlet/ironfarm/releases");
-            Ok(())
-        }
+        Command::Update => rt.block_on(client::update::run()),
     };
     if let Err(e) = result {
         eprintln!("error: {e:#}");
