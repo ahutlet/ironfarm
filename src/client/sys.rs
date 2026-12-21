@@ -28,14 +28,17 @@ pub fn arch() -> &'static str {
     if cfg!(target_arch = "x86_64") { "x86_64" } else if cfg!(target_arch = "aarch64") { "aarch64" } else { "other" }
 }
 
-/// CPU features that decide which IronRook build can run here.
+/// CPU features that decide which IronRook build can run here. IronRook's
+/// AVX-512 build also needs VNNI (x86-64-v4 + avx512vnni).
+#[allow(clippy::vec_init_then_push)]
 pub fn flags() -> Vec<String> {
     let mut v = Vec::new();
     #[cfg(target_arch = "x86_64")]
     {
         if std::arch::is_x86_feature_detected!("avx2") { v.push("avx2".into()); }
         if std::arch::is_x86_feature_detected!("bmi2") { v.push("bmi2".into()); }
-        if std::arch::is_x86_feature_detected!("avx512bw") && std::arch::is_x86_feature_detected!("avx512vl") { v.push("avx512".into()); }
+        if std::arch::is_x86_feature_detected!("avx512bw") && std::arch::is_x86_feature_detected!("avx512vl")
+            && std::arch::is_x86_feature_detected!("avx512vnni") { v.push("avx512".into()); }
     }
     #[cfg(target_arch = "aarch64")]
     v.push("neon".into());
