@@ -35,6 +35,10 @@ The installers download the newest release from GitHub and check its SHA-256
 before installing it. The builds are also on the
 [releases page](https://github.com/ahutlet/ironfarm/releases).
 
+The client uses every CPU thread it finds, at low priority, unless you set a
+limit (`ironfarm limit --threads 6`; in Docker `--cpus`, or
+`-e IRONFARM_MAX_THREADS=6`).
+
 On the machine:
 
 | Command | What it does |
@@ -66,10 +70,9 @@ docker run -d --name ironfarm --runtime=runsc --cpus=4 --restart unless-stopped 
 ```
 
 It plays the same games about 6% slower (measured on an AMD EPYC with 4
-threads). `--cpus` is the most it may use; the client leaves one of those
-threads free unless told otherwise (`docker exec ironfarm ironfarm limit
---threads 4`). gVisor hides the battery, so on a laptop the client does not
-pause when unplugged, and the farm shows the processor as "unknown".
+threads). `--cpus` is the most it may use, and it uses all of them. gVisor
+hides the battery, so on a laptop the client does not pause when unplugged,
+and the farm shows the processor as "unknown".
 
 ## How it works
 

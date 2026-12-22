@@ -101,7 +101,7 @@ pub fn status(json: bool) -> Result<()> {
 }
 
 fn describe_limits(cfg: &Config) -> String {
-    let threads = match cfg.limits.threads { Some(1) => "1 thread".into(), Some(t) => format!("{t} threads"), None => "all threads but one".into() };
+    let threads = match cfg.limits.threads { Some(1) => "1 thread".into(), Some(t) => format!("{t} threads"), None => "all threads".into() };
     let hours = if cfg.limits.hours.is_empty() || cfg.limits.hours == "any" { "any hour".into() } else { format!("only {}", cfg.limits.hours) };
     let battery = if cfg.limits.on_battery == "run" { "runs on battery" } else { "pauses on battery" };
     format!("{threads}, {hours}, {battery}{}", if cfg.custom_builds { ", the farm's own engine builds allowed" } else { "" })

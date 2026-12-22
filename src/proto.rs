@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Limits {
-    /// Most threads the farm may use here (None: all but one).
+    /// Most threads the farm may use here (None: all of them).
     pub threads: Option<u32>,
     /// "any" or "HH:MM-HH:MM" (may wrap past midnight).
     pub hours: String,

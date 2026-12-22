@@ -89,9 +89,9 @@ impl Config {
 
     pub fn save(&self) -> Result<()> { write_private(&Self::path(), &serde_json::to_vec_pretty(self)?) }
 
-    /// The threads the farm may use: the owner's limit, or all but one.
+    /// The threads the farm may use: the owner's limit, or all of them.
     pub fn threads(&self, total: u32) -> u32 {
-        self.limits.threads.unwrap_or(total.saturating_sub(1)).clamp(1, total.max(1))
+        self.limits.threads.unwrap_or(total).clamp(1, total.max(1))
     }
 }
 
@@ -192,6 +192,13 @@ pub fn parse_duration(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_thread_by_default() {
+        let mut c = Config::default();
+        assert_eq!((c.threads(1), c.threads(16)), (1, 16));
+        c.limits.threads = Some(6);
+        assert_eq!((c.threads(16), c.threads(4)), (6, 4));
+    }
     #[test]
     fn hours_and_durations() {
         assert_eq!(parse_hours("22:00-08:00"), Some(Some((1320, 480))));

@@ -443,6 +443,26 @@ fn a_machine_decides_what_it_runs() {
 }
 
 #[test]
+fn every_thread_unless_the_owner_says_less() {
+    let farm = Farm::new("threads");
+    farm.new_run("gen1");
+    let mut m = Machine::at(farm.dir.join("m"));
+    m.cmd(&["join", &farm.new_key("k"), "--server", &farm.url, "--name", "box"]);
+    m.cmd(&["limit", "--on-battery", "run", "--custom-builds", "allow"]);
+    let started_on = |m: &Machine, threads: usize| {
+        let args = m.dir.join("runs/gen1.games.args");
+        wait("the engine's threads", || fs::read_to_string(&args).ok()?.split_whitespace().any(|a| a == format!("threads={threads}")).then_some(()));
+    };
+    m.run();
+    started_on(&m, std::thread::available_parallelism().unwrap().get());
+    m.stop();
+    // Docker's way to give it less.
+    m.child = Some(m.command(&["run"]).env("IRONFARM_MAX_THREADS", "1").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    started_on(&m, 1);
+    m.stop();
+}
+
+#[test]
 fn strangers_get_nothing() {
     let farm = Farm::new("auth");
     let addr = farm.url.trim_start_matches("http://");

@@ -141,7 +141,7 @@ pub struct Pause {
 
 #[derive(Args)]
 pub struct Limit {
-    /// The most threads IronFarm may use [default: all but one].
+    /// The most threads IronFarm may use [default: all of them].
     #[arg(long)]
     pub threads: Option<u32>,
     /// When it may work: "any", or a range like 22:00-08:00.

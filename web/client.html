@@ -123,7 +123,7 @@
       .map(([k, v]) => `<dt>${k}</dt><dd>${F.esc(v)}</dd>`).join("");
     if (!limitsLoaded && s.threads_total) {
       limitsLoaded = true;
-      const th = $("th"); th.max = s.threads_total; th.value = d.limits?.threads || Math.max(1, s.threads_total - 1); th.oninput();
+      const th = $("th"); th.max = s.threads_total; th.value = d.limits?.threads || s.threads_total; th.oninput();
       const h = d.limits?.hours || "any";
       document.querySelector(`input[name="when"][value="${h === "any" ? "any" : "hours"}"]`).checked = true;
       if (h !== "any") { const [a, b] = h.split("-"); $("h-from").value = a; $("h-to").value = b; }
