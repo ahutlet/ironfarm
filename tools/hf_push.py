@@ -4,17 +4,24 @@ card), then reads the hub's manifest back and reports what it holds.
 
     HF_TOKEN=... python3 hf_push.py plan.json > result.json
 
-plan.json:
-    {"repo": "user/dataset",
-     "parts": [{"src": "/data/runs/gen18/3.games", "start": 0, "length": 123,
-                "path": "gen18/gen18-f01-p001.games", "generation": "gen18",
+plan.json: what is new in each machine's file.
+    {"repo": "user/dataset", "part_max": 268435456,
+     "files": [{"src": "/data/runs/gen18/3.games", "start": 0, "length": 123,
+                "prefix": "gen18/gen18-f01", "generation": "gen18",
                 "run": "gen18-f01", "part": 1}],
      "generations": {"gen18": {"dates": "Dec 22 →", "net": "TF17-1024", "nodes": 5000}},
      "card_template": "/data/hf-card-template.md"}          # optional
 
-The farm (Rust) computes each part's SHA-256 itself and records a part as
-backed up only when it matches what this script reports from the hub.
-The manifest layout (format 2) is the one IronRook's dataset uses.
+Each file is cut into parts of whole games, numbered from `part`. A part the
+hub has already (pushed, but the connection broke before the farm heard of
+it) is recognised by its checksum, reported as done and not sent again; parts
+are never replaced. Trouble with one file skips that file only.
+
+result.json: {"files": [{"parts": [{"path", "start", "length", "part", ...}],
+"error": null}], "hub_games", "hub_positions", "hub_files"}. The farm (Rust)
+computes each part's SHA-256 itself and records a part as backed up only when
+it matches what this script reports from the hub. The manifest layout
+(format 2) is the one IronRook's dataset uses.
 """
 
 import hashlib
@@ -33,8 +40,13 @@ KIND = "dataset"
 SKIP = -32768
 
 
+class Bad(Exception):
+    """Something wrong with one file; the others go on."""
+
+
 def count_games(data):
-    """(games, training positions): positions whose score is SKIP do not count."""
+    """(games, training positions, bytes of whole games): positions whose score
+    is SKIP do not count."""
     i = games = positions = 0
     while i + 34 <= len(data):
         n = data[i + 32] | data[i + 33] << 8
@@ -45,9 +57,7 @@ def count_games(data):
         positions += n - scores.count(SKIP)
         games += 1
         i = end
-    if i != len(data):
-        raise SystemExit("a part ends inside a game; nothing uploaded")
-    return games, positions
+    return games, positions, i
 
 
 def load_manifest(api, repo, tok):
@@ -109,58 +119,98 @@ def main():
                 os.remove(tmp)
 
 
+def cut(p, hub, part_max):
+    """Yields a file's parts from the plan's start: (part number, start, data,
+    the hub's entry or None). Raises Bad when the hub has something else."""
+    at, end, part = p["start"], p["start"] + p["length"], p["part"]
+    while at < end:
+        key = f"{p['prefix']}-p{part:03d}.games.zst"
+        old = hub.get(key)
+        want = min(end - at, old["bytes"] if old else part_max)
+        with open(p["src"], "rb") as f:
+            f.seek(at)
+            data = f.read(want)
+        if len(data) != want:
+            raise Bad(f"{p['src']} is shorter than the farm's count")
+        if old:
+            if hashlib.sha256(data).hexdigest() != old["sha256"]:
+                raise Bad(f"{key} exists on the hub with other contents; parts are never replaced")
+        else:
+            whole = count_games(data)[2]
+            if whole == 0:
+                if want < end - at:
+                    raise Bad(f"{p['src']}: no whole game in {want} bytes at {at}")
+                return  # only the start of a game: next time
+            data = data[:whole]
+        yield part, at, data, old
+        at += len(data)
+        part += 1
+
+
+def compress(data, digest, key):
+    zst = zstandard.ZstdCompressor(level=19, threads=-1).compress(data)
+    h = hashlib.sha256()
+    with zstandard.ZstdDecompressor().stream_reader(zst) as r:
+        while b := r.read(1 << 20):
+            h.update(b)
+    if h.hexdigest() != digest:
+        raise SystemExit(f"{key}: the compressed copy does not match; nothing uploaded")
+    return zst
+
+
 def push(temps):
     plan = json.load(open(sys.argv[1]))
     repo, tok = plan["repo"], os.environ.get("HF_TOKEN") or sys.exit("HF_TOKEN is not set")
     api = HfApi(token=tok)
     m, parent = load_manifest(api, repo, tok)
-    work = plan.get("work_dir", ".")
-    ops, out = [], []
-    for p in plan["parts"]:
-        with open(p["src"], "rb") as f:
-            f.seek(p["start"])
-            data = f.read(p["length"])
-        if len(data) != p["length"]:
-            raise SystemExit(f"{p['src']}: short read")
-        digest = hashlib.sha256(data).hexdigest()
-        key = p["path"] + ".zst"
-        old = m["files"].get(key)
-        if old and old["sha256"] != digest:
-            raise SystemExit(f"{key} exists on the hub with other contents; parts are never replaced")
-        games, positions = count_games(data)
-        zst = zstandard.ZstdCompressor(level=19, threads=-1).compress(data)
-        if hashlib.sha256(zstandard.ZstdDecompressor().decompress(zst, max_output_size=len(data))).hexdigest() != digest:
-            raise SystemExit(f"{key}: the compressed copy does not match; nothing uploaded")
-        if old:
-            out.append({"path": key, "zst_bytes": old["zst_bytes"]})
-            continue
-        tmp = os.path.join(work, f"part-{len(temps)}.zst")
-        with open(tmp, "wb") as f:
-            f.write(zst)
-        temps.append(tmp)
-        del zst
-        ops.append(CommitOperationAdd(path_in_repo=key, path_or_fileobj=tmp))
-        m["files"][key] = {"generation": p["generation"], "run": p["run"], "part": p["part"], "format": "games",
-                           "bytes": len(data), "zst_bytes": os.path.getsize(tmp), "sha256": digest, "games": games,
-                           "positions": positions, "uploaded": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
-        out.append({"path": key, "zst_bytes": os.path.getsize(tmp)})
-    totals(m, plan.get("generations", {}))
+    work, part_max = plan.get("work_dir", "."), plan.get("part_max", 256 << 20)
+    ops, files = [], []
+    for p in plan["files"]:
+        out = {"parts": [], "error": None}
+        files.append(out)
+        try:
+            for part, start, data, old in cut(p, m["files"], part_max):
+                key = f"{p['prefix']}-p{part:03d}.games.zst"
+                e = {"path": key, "start": start, "length": len(data), "part": part, "found": old is not None}
+                if old:
+                    e["zst_bytes"] = old["zst_bytes"]
+                else:
+                    digest = hashlib.sha256(data).hexdigest()
+                    games, positions, _ = count_games(data)
+                    zst = compress(data, digest, key)
+                    tmp = os.path.join(work, f"part-{len(temps)}.zst")
+                    temps.append(tmp)
+                    with open(tmp, "wb") as f:
+                        f.write(zst)
+                    e["zst_bytes"] = len(zst)
+                    ops.append(CommitOperationAdd(path_in_repo=key, path_or_fileobj=tmp))
+                    m["files"][key] = {"generation": p["generation"], "run": p["run"], "part": part, "format": "games",
+                                       "bytes": len(data), "zst_bytes": len(zst), "sha256": digest, "games": games,
+                                       "positions": positions, "uploaded": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
+                out["parts"].append(e)
+        except (Bad, OSError) as err:  # what was cut before it still counts
+            out["error"] = str(err)
     if ops:
+        totals(m, plan.get("generations", {}))
+        n = len(ops)
         ops.append(CommitOperationAdd(path_in_repo="manifest.json", path_or_fileobj=json.dumps(m, indent=1).encode()))
         if plan.get("card_template") and os.path.exists(plan["card_template"]):
             ops.append(CommitOperationAdd(path_in_repo="README.md", path_or_fileobj=card(m, plan["card_template"]).encode()))
-        names = ", ".join(o["path"].rsplit("/", 1)[-1] for o in out)
+        names = ", ".join(e["path"].rsplit("/", 1)[-1] for f in files for e in f["parts"] if not e["found"])
         api.create_commit(repo, ops, repo_type=KIND, parent_commit=parent,
-                          commit_message=f"IronFarm backup: {len(out)} part{'s' if len(out) != 1 else ''} ({names})"[:300])
+                          commit_message=f"IronFarm backup: {n} part{'s' if n != 1 else ''} ({names})"[:300])
     # Read back what the hub now holds.
     hub, _ = load_manifest(api, repo, tok)
-    sizes = {x.path: x.size for x in api.get_paths_info(repo, [o["path"] for o in out], repo_type=KIND)} if out else {}
-    for o in out:
-        e = hub["files"].get(o["path"], {})
-        o.update(hub_bytes=e.get("bytes"), hub_sha256=e.get("sha256"), hub_zst_bytes=sizes.get(o["path"]),
-                 games=e.get("games"), positions=e.get("positions"))
+    every = [e for f in files for e in f["parts"]]
+    sizes = {}
+    for i in range(0, len(every), 100):
+        sizes.update({x.path: x.size for x in api.get_paths_info(repo, [e["path"] for e in every[i:i + 100]], repo_type=KIND)})
+    for e in every:
+        h = hub["files"].get(e["path"], {})
+        e.update(hub_bytes=h.get("bytes"), hub_sha256=h.get("sha256"), hub_zst_bytes=sizes.get(e["path"]),
+                 games=h.get("games"), positions=h.get("positions"))
     gens = hub["generations"]
-    json.dump({"parts": out, "hub_games": sum(v.get("games") or 0 for v in gens.values()),
+    json.dump({"files": files, "hub_games": sum(v.get("games") or 0 for v in gens.values()),
                "hub_positions": sum(v.get("positions") or 0 for v in gens.values()), "hub_files": len(hub["files"])}, sys.stdout)
 
 

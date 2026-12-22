@@ -137,8 +137,9 @@
   // ---------- overview
   async function overview() {
     const [s, ms, rate] = await Promise.all([api("/status"), api("/machines"), api("/rate?hours=168")]);
-    const trouble = ms.filter((m) => m.status === "quiet" || m.status === "offline");
-    const alerts = trouble.map((m) => `<div class="alert">${F.chip(m.status)}<span class="msg"><b>${esc(m.name)}</b> ${m.status === "quiet"
+    const trouble = ms.filter((m) => m.status === "quiet" || m.status === "offline" || m.problem);
+    const alerts = trouble.map((m) => `<div class="alert">${F.chip(m.status)}<span class="msg"><b>${esc(m.name)}</b> ${m.status !== "offline" && m.problem
+      ? `reports: ${esc(m.problem)}.` : m.status === "quiet"
       ? `has not sent games for ${esc(F.ago(m.last_upload).replace(" ago", ""))} while it says it is working.`
       : `has not been in contact since ${esc(F.ago(m.last_seen))}.`}</span><a class="btn small" href="#machines">View</a></div>`).join("");
     const run = s.run;

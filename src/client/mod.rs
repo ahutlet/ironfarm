@@ -2,27 +2,32 @@
 
 pub mod commands;
 pub mod config;
+mod engine;
 pub mod local_ui;
+mod runs;
 pub mod service;
 pub mod sys;
 pub mod update;
-mod worker;
+pub mod worker;
 
 use anyhow::{Context, Result};
 
 /// `ironfarm run`: joins first from IRONFARM_KEY (Docker), then works until stopped.
 pub async fn run() -> Result<()> {
-    if config::Config::load()?.is_none()
-        && let Ok(key) = std::env::var("IRONFARM_KEY") {
+    // Also when the key given is another than the one it joined with.
+    if let Ok(key) = std::env::var("IRONFARM_KEY")
+        && !key.trim().is_empty()
+        && config::Config::load()?.is_none_or(|c| c.key != key.trim()) {
             let server = std::env::var("IRONFARM_SERVER").unwrap_or_else(|_| "https://farm.ironrook.dev".into());
             commands::join(crate::cli::Join { key, server, name: std::env::var("IRONFARM_NAME").ok() }).await?;
         }
     let mut cfg = config::Config::load()?.context("this machine has not joined a farm yet: ironfarm join <key>")?;
     if let Ok(t) = std::env::var("IRONFARM_MAX_THREADS")
         && let Ok(t) = t.parse::<u32>() {
-            cfg.limits.threads = Some(t);
+            cfg.limits.threads = Some(t.clamp(1, sys::threads_total()));
             cfg.save()?;
         }
+    let worker = worker::Worker::new(cfg)?;
     tokio::spawn(local_ui::serve());
-    worker::Worker::new(cfg)?.run().await
+    worker.run().await
 }

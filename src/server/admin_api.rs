@@ -5,8 +5,8 @@ use super::{ApiError, Shared, bad, db};
 use crate::proto::{self, Hello};
 use axum::{
     Json, Router,
-    body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, State},
+    body::Body,
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
@@ -28,7 +28,7 @@ pub fn routes() -> Router<Shared> {
         .route("/runs/{name}/{action}", post(run_action))
         .route("/keys", get(keys).post(new_key))
         .route("/keys/{name}/revoke", post(revoke_key))
-        .route("/files", get(files).post(add_file).layer(DefaultBodyLimit::max(1 << 30)))
+        .route("/files", get(files).post(add_file))
         .route("/github", get(github))
         .route("/backups", get(backups))
         .route("/backups/run", post(backup_now))
@@ -85,7 +85,7 @@ fn machine_list(c: &rusqlite::Connection) -> Result<Vec<Value>, ApiError> {
             "working"
         };
         out.push(json!({
-            "id": id, "name": name, "key": key, "status": status, "why_idle": h.state.why_idle,
+            "id": id, "name": name, "key": key, "status": status, "why_idle": h.state.why_idle, "problem": h.state.problem,
             "os": h.os, "arch": h.arch, "cpu": h.cpu, "threads_total": h.threads_total,
             "threads": h.state.threads, "limits": h.limits, "version": h.version,
             "build": proto::platforms(&h.os, &h.arch, &h.flags).first().cloned(),
@@ -196,6 +196,7 @@ async fn new_run(State(app): State<Shared>, h: HeaderMap, Json(r): Json<NewRun>)
     if r.name.is_empty() || !r.name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) {
         return Err(bad("run names use letters, digits, '-' and '_'"));
     }
+    proto::check_options(&r.options).map_err(bad)?;
     // Look the net and the builds up on GitHub first (two quick requests).
     let gh_net = super::github::nets().await.ok().and_then(|v| v.into_iter().find(|a| a.name == r.net || a.sha256 == r.net));
     let gh_builds = super::github::builds(&r.engine).await.ok();
@@ -215,6 +216,8 @@ async fn new_run(State(app): State<Shared>, h: HeaderMap, Json(r): Json<NewRun>)
                 if n == 0 { return Err(bad(format!("no IronRook release {} with builds on GitHub (or uploaded)", r.engine))); }
             }
         }
+        // A run that never started leaves its name free.
+        c.execute("DELETE FROM runs WHERE name = ?1 AND state = 'failed' AND NOT EXISTS (SELECT 1 FROM sent WHERE run_id = runs.id)", [&r.name])?;
         c.execute(
             "INSERT INTO runs (name, net_sha, engine_version, bench, nodes, options, state, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'preparing', ?7)",
             params![r.name, net_sha, r.engine, r.bench.unwrap_or(0) as i64, r.nodes, r.options, db::now()],
@@ -258,18 +261,51 @@ async fn prepare(app: Shared, name: String, engine: String, net_sha: String, ben
         if let Some(b) = bench && b != measured { anyhow::bail!("bench is {measured} here, not {b}"); }
         Ok(measured)
     }.await;
-    let c = app.db.lock().unwrap();
     match result {
         Ok(b) => {
-            let now = db::now();
-            let _ = c.execute("UPDATE runs SET state = 'ended', ended = ?1 WHERE state IN ('active', 'paused')", [now]);
-            let _ = c.execute("UPDATE runs SET state = 'active', bench = ?1 WHERE name = ?2", params![b as i64, name]);
-            db::event(&c, "info", &format!("run {name} started (bench {b})"));
+            {
+                let c = app.db.lock().unwrap();
+                let now = db::now();
+                let _ = c.execute("UPDATE runs SET state = 'ended', ended = ?1 WHERE state IN ('active', 'paused')", [now]);
+                let _ = c.execute("UPDATE runs SET state = 'active', bench = ?1 WHERE name = ?2", params![b as i64, name]);
+                db::event(&c, "info", &format!("run {name} started (bench {b})"));
+            }
+            keep_builds(&app, &engine).await;
         }
         Err(e) => {
+            let c = app.db.lock().unwrap();
             let _ = c.execute("UPDATE runs SET state = 'failed', note = ?1 WHERE name = ?2", params![format!("{e:#}"), name]);
             db::event(&c, "warning", &format!("run {name} could not start: {e:#}"));
         }
+    }
+}
+
+/// Keeps a copy of the run's builds for the kinds of machines the farm has, to
+/// serve them when a machine cannot reach GitHub.
+async fn keep_builds(app: &Shared, engine: &str) {
+    let wanted: Vec<(String, String)> = {
+        let c = app.db.lock().unwrap();
+        let list = machine_list(&c).unwrap_or_default();
+        let plats: std::collections::BTreeSet<String> = list.iter().filter_map(|m| m["build"].as_str().map(String::from)).collect();
+        plats.iter().filter_map(|p| c.query_row("SELECT url, sha256 FROM files WHERE kind = 'engine' AND version = ?1 AND platform = ?2 AND url IS NOT NULL",
+            params![engine, p], |x| Ok((x.get(0)?, x.get(1)?))).optional().ok().flatten()).collect()
+    };
+    let dir = app.cfg.data_dir.join("files");
+    for (url, sha) in wanted {
+        if let Err(e) = super::github::download(&url, &sha, &dir).await {
+            db::event(&app.db.lock().unwrap(), "warning", &format!("could not keep a copy of an IronRook {engine} build: {e:#}"));
+        }
+    }
+}
+
+/// At start: takes up runs that were being prepared when the server stopped.
+pub async fn resume_preparing(app: Shared) {
+    let runs: Vec<(String, String, String, i64)> = app.db.lock().unwrap()
+        .prepare("SELECT name, engine_version, net_sha, bench FROM runs WHERE state = 'preparing' ORDER BY id")
+        .and_then(|mut st| st.query_map([], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?)))?.collect())
+        .unwrap_or_default();
+    for (name, engine, net, bench) in runs {
+        prepare(app.clone(), name, engine, net, (bench > 0).then_some(bench as u64)).await;
     }
 }
 
@@ -335,7 +371,7 @@ async fn new_key(State(app): State<Shared>, h: HeaderMap, Json(k): Json<NewKey>)
             "linux": format!("curl -fsSL {url}/install.sh | sh -s -- join {key}"),
             "macos": format!("curl -fsSL {url}/install.sh | sh -s -- join {key}"),
             "windows": format!("irm {url}/install.ps1 | iex; ironfarm join {key} --server {url}; ironfarm service install"),
-            "docker": format!("docker run -d --name ironfarm --restart unless-stopped -e IRONFARM_KEY={key} -e IRONFARM_SERVER={url} -v ironfarm:/data ghcr.io/ahutlet/ironfarm:1"),
+            "docker": format!("docker run -d --name ironfarm --restart unless-stopped --stop-timeout 300 -e IRONFARM_KEY={key} -e IRONFARM_SERVER={url} -v ironfarm:/data ghcr.io/ahutlet/ironfarm:1"),
         }
     })))
 }
@@ -364,7 +400,11 @@ async fn files(State(app): State<Shared>, h: HeaderMap) -> Result<Json<Value>, A
 #[derive(Deserialize)]
 struct AddFile { kind: String, name: String, platform: Option<String>, version: Option<String> }
 
-async fn add_file(State(app): State<Shared>, h: HeaderMap, Query(q): Query<AddFile>, body: Bytes) -> Result<Json<Value>, ApiError> {
+/// The largest file that can be uploaded.
+const FILE_MAX: u64 = 1 << 30;
+
+/// Takes a build or net of the owner's own, written to disk as it arrives.
+async fn add_file(State(app): State<Shared>, h: HeaderMap, Query(q): Query<AddFile>, body: Body) -> Result<Json<Value>, ApiError> {
     admin(&app, &h)?;
     match q.kind.as_str() {
         "net" => {}
@@ -372,17 +412,51 @@ async fn add_file(State(app): State<Shared>, h: HeaderMap, Query(q): Query<AddFi
         "engine" => return Err(bad("an engine needs --platform and --version")),
         _ => return Err(bad("kind is net or engine")),
     }
-    let sha = proto::sha256_hex(&body);
-    let path = app.cfg.data_dir.join("files").join(&sha);
-    let tmp = path.with_extension("part");
-    tokio::fs::write(&tmp, &body).await.map_err(anyhow::Error::from)?;
-    tokio::fs::rename(&tmp, &path).await.map_err(anyhow::Error::from)?;
+    let dir = app.cfg.data_dir.join("files");
+    let tmp = dir.join(format!("upload-{:016x}.part", rand::random::<u64>()));
+    let r = receive(body, &tmp).await;
+    let (sha, bytes) = match r {
+        Ok(x) => x,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(e);
+        }
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).await?;
+    }
+    tokio::fs::rename(&tmp, dir.join(&sha)).await?;
     let c = app.db.lock().unwrap();
+    // A file known from GitHub keeps its record (runs refer to it).
     c.execute(
-        "INSERT OR REPLACE INTO files (sha256, kind, name, platform, version, bytes, added) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![sha, q.kind, q.name, q.platform, q.version, body.len() as i64, db::now()],
+        "INSERT INTO files (sha256, kind, name, platform, version, bytes, added) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (sha256) DO UPDATE SET kind = ?2, name = ?3, platform = ?4, version = ?5, added = ?7",
+        params![sha, q.kind, q.name, q.platform, q.version, bytes as i64, db::now()],
     )?;
-    Ok(Json(json!({ "sha256": sha, "bytes": body.len() })))
+    Ok(Json(json!({ "sha256": sha, "bytes": bytes })))
+}
+
+/// Writes a request's body to a file: its SHA-256 and size.
+async fn receive(body: Body, to: &std::path::Path) -> Result<(String, u64), ApiError> {
+    use futures_core::Stream;
+    use sha2::{Digest, Sha256};
+    use tokio::io::AsyncWriteExt;
+    let mut f = tokio::fs::File::create(to).await?;
+    let (mut sum, mut n) = (Sha256::new(), 0u64);
+    let mut stream = std::pin::pin!(body.into_data_stream());
+    while let Some(chunk) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+        let chunk = chunk.map_err(|e| bad(format!("the upload was cut off: {e}")))?;
+        n += chunk.len() as u64;
+        if n > FILE_MAX {
+            return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "files can be up to 1 GB".into()));
+        }
+        sum.update(&chunk);
+        f.write_all(&chunk).await?;
+    }
+    f.sync_all().await?;
+    Ok((hex::encode(sum.finalize()), n))
 }
 
 #[derive(Deserialize)]

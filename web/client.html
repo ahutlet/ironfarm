@@ -71,7 +71,7 @@
   <section class="card"><div class="card-head"><h2>Recent activity</h2></div><div class="log" id="log"></div></section>
   <section class="card"><div class="card-head"><h2>This computer</h2></div>
     <dl class="kv" id="info"></dl>
-    <p class="muted small" style="margin:.9rem 0 0">The farm chooses what this computer runs (which games, which net) within your limits. It cannot run anything else here. To stop for good: <code>ironfarm leave</code>.</p>
+    <p class="muted small" style="margin:.9rem 0 0">The farm chooses which games this computer plays and with which net, within your limits. <span id="builds">Only engine builds from IronRook's published releases run here.</span> To stop for good: <code>ironfarm leave</code>.</p>
   </section>
 </div>
 <footer class="foot"><span>Same as <code>ironfarm status</code> · only reachable from this computer</span><span id="updated"></span></footer>
@@ -81,7 +81,7 @@
 (() => {
   const F = window.Farm, $ = (id) => document.getElementById(id);
   let limitsLoaded = false;
-  const post = (path, body) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) }).then((r) => r.ok ? r.json() : r.text().then((t) => Promise.reject(new Error(t))));
+  const post = (path, body) => fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-ironfarm": "1" }, body: JSON.stringify(body || {}) }).then((r) => r.ok ? r.json() : r.text().then((t) => Promise.reject(new Error(t))));
 
   document.querySelectorAll("#theme button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.val === F.theme()));
   $("theme").addEventListener("segchange", (e) => F.setTheme(e.detail));
@@ -111,7 +111,9 @@
     $("title").textContent = s.working ? "Making training games for IronRook" : alive ? (s.why_idle ? `Not working: ${s.why_idle}` : "Waiting for a job from the farm") : "IronFarm is not running";
     $("sub").textContent = s.working ? `Run ${s.run} · net ${s.net} · ${s.threads} of ${s.threads_total} threads · low priority, so your own programs come first` : `Joined as ${d.name} on ${d.server}`;
     $("pause-buttons").hidden = !!paused; $("resume-buttons").hidden = !paused;
-    $("note").hidden = !s.message; $("note-text").textContent = s.message || "";
+    const note = s.message || (s.problem !== s.why_idle && s.problem) || "";
+    $("note").hidden = !note; $("note-text").textContent = note;
+    if (d.custom_builds) $("builds").textContent = "You allowed the farm's own engine builds here; ironfarm limit --custom-builds refuse turns that off.";
     $("rate").textContent = F.short(s.positions_per_hour); $("today").textContent = F.short(s.positions_today);
     $("sent").textContent = F.bytes(s.sent_today_bytes || 0); $("sent-sub").textContent = s.last_upload ? `today, last ${F.ago(s.last_upload)}` : "today";
     $("waiting").textContent = F.bytes(s.waiting_bytes || 0);

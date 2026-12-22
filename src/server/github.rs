@@ -75,8 +75,29 @@ pub async fn releases() -> Result<Vec<(String, Vec<&'static str>)>> {
     Ok(out)
 }
 
+/// Tags are put into an address: letters, digits, '.', '-' and '_' only.
+fn is_tag(tag: &str) -> bool {
+    !tag.is_empty() && !tag.contains("..") && tag.bytes().all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+}
+
+/// Whether a published IronRook release holds an engine build with this checksum.
+pub async fn has_build(tag: &str, sha256: &str) -> Result<bool> {
+    if !is_tag(tag) {
+        return Ok(false);
+    }
+    let r = client()?.get(format!("https://api.github.com/repos/{REPO}/releases/tags/{tag}")).header("accept", "application/vnd.github+json").send().await?;
+    if r.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(false);
+    }
+    let v: Value = r.error_for_status()?.json().await?;
+    Ok(v["draft"] != true && assets(&v).iter().any(|a| a.sha256 == sha256 && platform_of(&a.name, tag).is_some()))
+}
+
 /// One release's engine builds: (platform, asset).
 pub async fn builds(tag: &str) -> Result<Vec<(&'static str, Asset)>> {
+    if !is_tag(tag) {
+        bail!("{tag:?} is not a release tag");
+    }
     let r = get(&format!("/releases/tags/{tag}")).await.with_context(|| format!("IronRook release {tag}"))?;
     let v: Vec<(&'static str, Asset)> = assets(&r).into_iter().filter_map(|a| platform_of(&a.name, tag).map(|p| (p, a))).collect();
     if v.is_empty() {
@@ -125,6 +146,14 @@ pub async fn download(url: &str, sha256: &str, dir: &std::path::Path) -> Result<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tags_stay_inside_the_repository() {
+        assert!(super::is_tag("v1.2.3") && super::is_tag("nets"));
+        for t in ["", "../../../other/repo/releases/tags/v1", "v1/../x", "..", "v1?x=1", "a b"] {
+            assert!(!super::is_tag(t), "{t}");
+        }
+    }
+
     #[test]
     fn platform_names() {
         use super::platform_of;

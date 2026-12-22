@@ -94,8 +94,9 @@ pub enum Command {
     /// Download and install the latest IronFarm, then restart it.
     Update,
 
-    /// Stop, send what is waiting, disconnect from the farm and forget the key.
-    /// The games already sent stay with the farm.
+    /// Finish the games in progress, send what is waiting, disconnect from the
+    /// farm, forget the key and remove the service. The games already sent stay
+    /// with the farm.
     Leave(Leave),
 
     /// Manage the farm (needs the owner's admin key).
@@ -149,6 +150,11 @@ pub struct Limit {
     /// What to do on battery power.
     #[arg(long, value_name = "pause|run")]
     pub on_battery: Option<String>,
+    /// Whether the farm may run engine builds of its own here. Normally only
+    /// builds in a published IronRook release are accepted; allow this only if
+    /// you trust the farm's owner with this computer.
+    #[arg(long, value_name = "allow|refuse")]
+    pub custom_builds: Option<String>,
 }
 
 #[derive(Args)]
@@ -182,6 +188,9 @@ pub struct Leave {
     /// Do not ask for confirmation.
     #[arg(long)]
     pub yes: bool,
+    /// Do not wait for the farm to have the last games (when it cannot be reached).
+    #[arg(long)]
+    pub now: bool,
 }
 
 /// The farm owner's commands. They talk to the server with the admin key

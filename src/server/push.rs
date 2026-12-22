@@ -114,6 +114,7 @@ async fn send(app: &super::App, key: &SecretKey, d: &Device, msg: &Value) -> Res
         .header("content-type", "application/octet-stream")
         .header("ttl", "86400")
         .header("urgency", "normal")
+        .timeout(std::time::Duration::from_secs(15))
         .body(body)
         .send()
         .await
@@ -213,8 +214,8 @@ async fn test(State(app): State<Shared>, h: HeaderMap) -> Result<Json<Value>, Ap
     Ok(Json(json!({ "sent": sent })))
 }
 
-/// Once a minute: machines that went quiet or offline (and came back), a disk
-/// over 80%, and a summary at 08:00 local time.
+/// Once a minute: machines that went quiet or offline (and came back) or that
+/// report a problem, a disk over 80%, and a summary at 08:00 local time.
 pub async fn watch(app: Shared) {
     let mut last_summary_day = None;
     loop {
@@ -226,6 +227,22 @@ pub async fn watch(app: Shared) {
             let mut changes = Vec::new();
             for m in &list {
                 let (id, name, status) = (m["id"].as_i64().unwrap_or(0), m["name"].as_str().unwrap_or("?").to_string(), m["status"].as_str().unwrap_or(""));
+                // A problem the machine reports itself (a failed engine check, a
+                // full disk): once when it appears, and once when it is over.
+                let k = format!("machine:{id}:problem");
+                let noted = c.query_row("SELECT 1 FROM notices WHERE key = ?1", [&k], |_| Ok(())).optional().ok().flatten().is_some();
+                match m["problem"].as_str().filter(|_| status != "offline") {
+                    Some(p) if !noted => {
+                        let _ = c.execute("INSERT OR REPLACE INTO notices (key, at) VALUES (?1, ?2)", params![k, db::now()]);
+                        db::event(&c, "warning", &format!("{name}: {p}"));
+                        changes.push((format!("{name} has a problem"), p.chars().take(180).collect(), format!("machine-{id}")));
+                    }
+                    None if noted && status != "offline" => {
+                        let _ = c.execute("DELETE FROM notices WHERE key = ?1", [&k]);
+                        changes.push((format!("{name} is fine again"), format!("It is {status}."), format!("machine-{id}")));
+                    }
+                    _ => {}
+                }
                 for bad_state in ["quiet", "offline"] {
                     let k = format!("machine:{id}:{bad_state}");
                     let noted = c.query_row("SELECT 1 FROM notices WHERE key = ?1", [&k], |_| Ok(())).optional().ok().flatten().is_some();

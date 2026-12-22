@@ -121,6 +121,7 @@ async fn turnstile_ok(app: &super::App, token: Option<&str>, ip: &str) -> Result
     let r = reqwest::Client::new()
         .post("https://challenges.cloudflare.com/turnstile/v0/siteverify")
         .form(&form)
+        .timeout(std::time::Duration::from_secs(15))
         .send()
         .await
         .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("could not reach Cloudflare to check the login: {e}")))?;
@@ -248,7 +249,10 @@ async fn change_password(State(app): State<Shared>, h: HeaderMap, Json(p): Json<
     let new = hash_password(&p.new)?;
     let c = app.db.lock().unwrap();
     c.execute("UPDATE users SET hash = ?1 WHERE name = ?2", params![new, name])?;
-    db::event(&c, "info", &format!("password changed for {name}"));
+    // Every other place it is logged in must log in again.
+    let here = cookie(&h).map(|t| crate::proto::sha256_hex(t.as_bytes())).unwrap_or_default();
+    c.execute("DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE name = ?1) AND hash <> ?2", params![name, here])?;
+    db::event(&c, "info", &format!("password changed for {name}; its other sessions are logged out"));
     Ok(Json(json!({ "changed": true })))
 }
 

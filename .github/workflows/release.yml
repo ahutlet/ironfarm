@@ -3,9 +3,10 @@ name: Release
 # Push a tag vX.Y.Z: tests, then builds IronFarm for Linux (static; x86-64 and
 # arm64), macOS (Apple silicon and Intel) and Windows, attaches them with
 # SHA256SUMS to a draft release of that tag, and publishes the Docker image
-# ghcr.io/ahutlet/ironfarm (amd64 and arm64) tagged X.Y.Z, X.Y, X and latest.
+# ghcr.io/ahutlet/ironfarm:X.Y.Z (amd64 and arm64).
 # Write the release notes, then publish the release: install.sh and
-# `ironfarm update` take the newest published release.
+# `ironfarm update` take the newest published release, and publish.yml moves
+# the image's tags X.Y, X and latest to it.
 # Run by hand (workflow_dispatch) it builds and checks everything and
 # publishes nothing.
 
@@ -15,8 +16,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -35,8 +35,8 @@ jobs:
           - { os: windows-latest, target: x86_64-pc-windows-msvc, name: ironfarm-windows-x86_64.exe, run: true }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
           components: clippy
@@ -60,7 +60,7 @@ jobs:
           if [ "${{ matrix.run }}" = true ]; then "$exe" --version; "$exe" --help > /dev/null; fi
           mkdir -p dist && cp "$exe" "dist/${{ matrix.name }}"
           if [ "${{ runner.os }}" = Linux ]; then file "dist/${{ matrix.name }}"; ! ldd "dist/${{ matrix.name }}" 2>/dev/null | grep -q '=>'; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.name }}
           path: dist/${{ matrix.name }}
@@ -68,9 +68,11 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
@@ -89,31 +91,32 @@ jobs:
   image:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         if: env.PUBLISH == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ghcr.io/ahutlet/ironfarm
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=sha,enable=${{ github.event_name != 'push' }}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: deploy/Dockerfile.release

@@ -8,7 +8,7 @@ keeps the games and backs them up to Hugging Face, and **`ironfarm admin`**
 for the farm's owner, plus a dashboard in the browser that also works as a
 phone app with notifications.
 
-Version 1.0. The client runs on Linux, Windows and macOS, or in Docker; the
+Version 1.1. The client runs on Linux, Windows and macOS, or in Docker; the
 server runs on Linux, usually in Docker behind a Cloudflare Tunnel, so it
 needs no open ports.
 
@@ -27,7 +27,7 @@ curl -fsSL https://farm.ironrook.dev/install.sh | sh -s -- join if_...
 irm https://farm.ironrook.dev/install.ps1 | iex; ironfarm join if_... --server https://farm.ironrook.dev; ironfarm service install
 
 # Docker
-docker run -d --name ironfarm --restart unless-stopped -e IRONFARM_KEY=if_... \
+docker run -d --name ironfarm --restart unless-stopped --stop-timeout 300 -e IRONFARM_KEY=if_... \
   -e IRONFARM_SERVER=https://farm.ironrook.dev -v ironfarm:/data ghcr.io/ahutlet/ironfarm:1
 ```
 
@@ -55,7 +55,12 @@ Every command explains itself: `ironfarm <command> --help`.
 - **Joining.** A machine joins with a key. Without one the program does
   nothing; a revoked key stops its machines at their next contact. The farm
   can only start IronRook's own self-play, within the limits set on the
-  machine: there is no remote shell.
+  machine: the client checks with GitHub that an engine build is part of a
+  published IronRook release, and refuses run options that would change its
+  owner's limits or write elsewhere. (For a farm's own test builds, a
+  machine's owner can allow them: `ironfarm limit --custom-builds allow`.)
+  Each installation has a random id, so computers with the same name stay
+  apart and a machine that joins again with a new key continues where it was.
 - **Working.** Every minute the client tells the server what it is doing and
   gets back what to run: an IronRook release, a net and the run's settings.
   It downloads the build for its CPU and the net from IronRook's GitHub
@@ -66,20 +71,24 @@ Every command explains itself: `ironfarm <command> --help`.
   files and measures the bench itself, then every machine switches after its
   current games.
 - **Sending.** Finished games go to the server every few minutes in
-  checksummed batches of whole games over HTTPS. A batch stays on the machine
-  until the server confirms it; a dropped connection only delays it.
+  checksummed batches of whole games over HTTPS. The games stay on the
+  machine, so a dropped connection or a farm that is down only delays them:
+  the machine works on and sends them later. After a power cut on either side
+  both files are cut back to whole games and compared before sending goes on;
+  at most the games in progress are lost.
 - **Keeping.** Every night the server pushes new games to a Hugging Face
   dataset (IronRook's is
   [alexhutlet/ironrook-data](https://huggingface.co/datasets/alexhutlet/ironrook-data)),
   reads the dataset's manifest back, and records a part as backed up only when
   its size and SHA-256 match the farm's own copy. Nothing is deleted
-  automatically unless the disk is nearly full (90% by default), and then only
-  games already verified on Hugging Face. Everything else is deleted by hand,
-  on the dashboard's **Data** page or with `ironfarm admin data`.
+  automatically unless a disk is nearly full (the server's at 90% by default,
+  a machine's with less than 3 GB free), and then only games already verified
+  on Hugging Face. Everything else is deleted by hand, on the dashboard's
+  **Data** page or with `ironfarm admin data`.
 - **Watching.** The dashboard shows the farm's rate, each machine, each run
   and the data. Added to a phone's home screen, it sends notifications when a
-  machine goes quiet or offline, the disk fills up or a backup fails, and a
-  summary each morning.
+  machine goes quiet or offline or reports a problem, the disk fills up or a
+  backup fails, and a summary each morning.
 
 ## Running a farm
 
@@ -91,7 +100,7 @@ The owner's commands work from any computer (`ironfarm admin login` once):
 
 ```sh
 ironfarm admin status                     # the farm at a glance
-ironfarm admin runs new gen18 --engine v1.2.2 --net TF16-1024 --options "unique_starts=1"
+ironfarm admin runs new gen18 --engine v1.2.3 --net TF16-1024 --options "unique_starts=1 shard=auto"
 ironfarm admin keys new desktop-2         # a key, with its install lines
 ironfarm admin machines                   # every machine, its state and rate
 ironfarm admin data list                  # what is on disk and on Hugging Face
@@ -104,12 +113,13 @@ How the client and the server talk is in [docs/protocol.md](docs/protocol.md).
 
 ```sh
 cargo build --release      # target/release/ironfarm
-cargo test --release
+cargo test --release       # with a whole farm in a temporary folder (tests/farm.rs)
 ```
 
 Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`: static Linux
 builds (x86-64 and arm64), macOS (Apple silicon and Intel) and Windows with a
-`SHA256SUMS` file, and the Docker image.
+`SHA256SUMS` file as a draft release, and the Docker image under its full
+version. Publishing the release moves the image's tags `1.x`, `1` and `latest`.
 
 ## How this was built
 

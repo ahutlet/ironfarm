@@ -31,7 +31,7 @@ fn main() {
         Command::Ui => commands::ui(),
         Command::Service(s) => client::service::run(s.action),
         Command::Logs(l) => commands::logs(l.lines, l.json),
-        Command::Leave(l) => commands::leave(l.yes),
+        Command::Leave(l) => rt.block_on(commands::leave(l)),
         Command::Admin(a) => rt.block_on(admin::run(a)),
         Command::Server(s) => rt.block_on(server::run(&s.config)),
         Command::Update => rt.block_on(client::update::run()),

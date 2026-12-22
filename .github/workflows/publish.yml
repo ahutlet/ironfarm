@@ -1,0 +1,30 @@
+name: Publish
+
+# When a release is published: the Docker image's tags X.Y, X and latest move
+# to that version, so `docker compose pull` gets only published releases.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  packages: write
+
+jobs:
+  tags:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          v=${TAG#v}
+          case "$v" in *[!0-9.]*|"") echo "not a version: $TAG"; exit 1;; esac
+          image=ghcr.io/ahutlet/ironfarm
+          docker buildx imagetools create -t $image:${v%.*} -t $image:${v%%.*} -t $image:latest $image:$v

@@ -8,7 +8,10 @@ use axum::{Json, Router, http::StatusCode, routing::{get, post}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub const PORT: u16 = 7979;
+/// 7979, or IRONFARM_UI_PORT.
+pub fn port() -> u16 {
+    std::env::var("IRONFARM_UI_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(7979)
+}
 
 pub async fn serve() {
     let app = Router::new()
@@ -23,19 +26,23 @@ pub async fn serve() {
         .route("/api/local/resume", post(resume))
         .route("/api/local/limits", post(limits))
         .layer(axum::middleware::from_fn(local_only));
-    match tokio::net::TcpListener::bind(("127.0.0.1", PORT)).await {
+    match tokio::net::TcpListener::bind(("127.0.0.1", port())).await {
         Ok(l) => { let _ = axum::serve(l, app).await; }
-        Err(e) => log(&format!("Status page not available (port {PORT}: {e})")),
+        Err(e) => log(&format!("Status page not available (port {}: {e})", port())),
     }
 }
 
 /// Answers only requests addressed to this computer by name (localhost,
 /// 127.0.0.1, [::1]): a web page elsewhere that points its own domain at
-/// 127.0.0.1 ("DNS rebinding") cannot read or change anything here.
+/// 127.0.0.1 ("DNS rebinding") cannot read or change anything here. Changes
+/// also need the `X-IronFarm: 1` header, which another site's page cannot add.
 async fn local_only(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     use axum::response::IntoResponse;
     let host = req.headers().get(axum::http::header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     if is_local_host(host) {
+        if req.method() != axum::http::Method::GET && req.headers().get("x-ironfarm").is_none_or(|v| v != "1") {
+            return (StatusCode::FORBIDDEN, "missing X-IronFarm header").into_response();
+        }
         next.run(req).await
     } else {
         (StatusCode::FORBIDDEN, "IronFarm's status page answers only on this computer: open http://localhost:7979").into_response()
@@ -52,7 +59,7 @@ fn is_local_host(host: &str) -> bool {
 
 async fn status() -> Json<Value> {
     let cfg = Config::load().ok().flatten().unwrap_or_default();
-    Json(json!({ "status": Status::load(), "limits": cfg.limits, "paused_until": cfg.paused_until,
+    Json(json!({ "status": Status::load(), "limits": cfg.limits, "custom_builds": cfg.custom_builds, "paused_until": cfg.paused_until,
                  "name": cfg.name, "server": cfg.server, "log": tail_log(12) }))
 }
 
@@ -103,7 +110,7 @@ async fn limits(Json(l): Json<LimitsReq>) -> Result<Json<Value>, (StatusCode, St
         cfg.limits.threads = Some(t);
     }
     if let Some(h) = l.hours {
-        if config::parse_hours(&h).is_none() { return Err((StatusCode::BAD_REQUEST, "hours: any or HH:MM-HH:MM".into())); }
+        if config::parse_hours(&h).is_none() { return Err((StatusCode::BAD_REQUEST, "hours: two different times".into())); }
         cfg.limits.hours = h;
     }
     if let Some(b) = l.on_battery {

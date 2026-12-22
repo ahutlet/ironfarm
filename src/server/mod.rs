@@ -8,14 +8,16 @@ pub mod db;
 pub mod web;
 pub mod github;
 pub mod backup;
+mod store;
 
 use crate::proto::{self, EngineRef, Hello, HelloReply, Job, NetRef, UploadReply};
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{HeaderMap, StatusCode},
+    middleware::{Next, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -87,9 +89,15 @@ pub async fn run(config_path: &str) -> Result<()> {
         std::fs::create_dir_all(cfg.data_dir.join(d))?;
     }
     let conn = db::open(&cfg.data_dir.join("ironfarm.db"))?;
+    store::repair(&conn, &cfg.data_dir).context("checking the games files")?;
     if let Some(key) = db::ensure_admin(&conn)? {
         println!("\nFirst start: the admin key is\n\n    {key}\n\nIt is shown only this once. Keep it safe: the dashboard and `ironfarm admin` need it.\n");
     }
+    // Machines that were at work when the farm was last up count as at work
+    // now (see `shard_of`), so a restart or an outage does not move them all
+    // to other openings.
+    conn.execute("UPDATE machines SET last_worked = last_seen WHERE last_worked IS NULL", [])?;
+    conn.execute("UPDATE machines SET last_worked = ?1 WHERE last_worked >= (SELECT MAX(last_worked) FROM machines) - ?2", params![db::now(), SHARD_SECS])?;
     db::event(&conn, "info", "server started");
     let users: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
     if users == 0 {
@@ -100,24 +108,50 @@ pub async fn run(config_path: &str) -> Result<()> {
     }
     push::vapid_key(&conn)?;
     let app = Arc::new(App { cfg: cfg.clone(), db: Mutex::new(conn), append: Mutex::new(()) });
+    let app2 = app.clone();
     tokio::spawn(push::watch(app.clone()));
     tokio::spawn(backup::schedule(app.clone()));
+    tokio::spawn(admin_api::resume_preparing(app.clone()));
     match (&app.cfg.hf_repo, std::env::var("HF_TOKEN").map(|t| !t.is_empty()).unwrap_or(false)) {
         (Some(r), true) => println!("Backups: every night at {} to huggingface.co/datasets/{r}.", app.cfg.backup_time),
         (Some(_), false) => println!("Backups are off: hf_repo is set but HF_TOKEN is not."),
         (None, _) => println!("Backups are off (set hf_repo and HF_TOKEN to turn them on)."),
     }
+    // Keys are checked before a request's body is read, so nobody without one
+    // can make the server hold large requests in memory.
+    let machines = Router::new()
+        .route("/hello", post(hello))
+        .route("/upload", post(upload).layer(DefaultBodyLimit::max(64 << 20)))
+        .route("/files/{sha}", get(file))
+        .layer(from_fn_with_state(app.clone(), async |State(app): State<Shared>, r: Request, next: Next| match machine_auth(&app, r.headers()) {
+            Ok(_) => next.run(r).await,
+            Err(e) => e.into_response(),
+        }));
+    let admin = admin_api::routes().layer(from_fn_with_state(app.clone(), async |State(app): State<Shared>, r: Request, next: Next| match auth::check(&app, r.headers()) {
+        Ok(_) => next.run(r).await,
+        Err(e) => e.into_response(),
+    }));
     let router = Router::new()
-        .route("/api/v1/hello", post(hello))
-        .route("/api/v1/upload", post(upload).layer(DefaultBodyLimit::max(64 << 20)))
-        .route("/api/v1/files/{sha}", get(file))
-        .nest("/api/admin", admin_api::routes())
-        .nest("/api/auth", auth::routes())
+        .nest("/api/v1", machines)
+        .nest("/api/admin", admin)
+        .nest("/api/auth", auth::routes().layer(DefaultBodyLimit::max(16 << 10)))
         .merge(web::routes())
         .with_state(app);
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await.with_context(|| format!("listening on {}", cfg.listen))?;
     println!("IronFarm server {} listening on {}", env!("CARGO_PKG_VERSION"), cfg.listen);
-    axum::serve(listener, router).with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; }).await?;
+    // Asked to stop: requests in progress get a few seconds (Docker allows 10).
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let serve = axum::serve(listener, router).with_graceful_shutdown(async {
+        proto::stop_signal().await;
+        println!("Stopping ...");
+        let _ = tx.send(());
+    });
+    tokio::select! {
+        r = async { serve.await } => r?,
+        _ = async { let _ = rx.await; tokio::time::sleep(std::time::Duration::from_secs(6)).await } => {}
+    }
+    // An append in progress is finished before the program ends.
+    drop(app2.append.lock());
     Ok(())
 }
 
@@ -145,8 +179,65 @@ fn machine_auth(app: &App, h: &HeaderMap) -> Result<(i64, String), ApiError> {
     db::machine_key(&app.db.lock().unwrap(), &key).ok_or(ApiError(StatusCode::UNAUTHORIZED, "unknown or revoked key".into()))
 }
 
-fn machine_id(c: &Connection, key_id: i64, name: &str) -> Result<Option<i64>, ApiError> {
-    Ok(c.query_row("SELECT id FROM machines WHERE key_id = ?1 AND name = ?2", params![key_id, name], |r| r.get(0)).optional()?)
+/// The machine an upload is from: by its installation id, or (clients before
+/// 1.1) by key and name.
+fn machine_id(c: &Connection, key_id: i64, name: &str, install: Option<&str>) -> Result<Option<i64>, ApiError> {
+    if let Some(i) = install.filter(|i| !i.is_empty())
+        && let Some(id) = c.query_row("SELECT id FROM machines WHERE key_id = ?1 AND install = ?2", params![key_id, i], |r| r.get(0)).optional()? {
+            return Ok(Some(id));
+        }
+    Ok(c.query_row("SELECT id FROM machines WHERE key_id = ?1 AND name = ?2 AND (install IS NULL OR install = ?3)", params![key_id, name, install], |r| r.get(0)).optional()?)
+}
+
+/// The machine a hello is from, new or known: (id, its name here, new).
+///
+/// An installation keeps its place (and so what it has sent) when it joins
+/// again with another key or name. Another computer with the same key and name
+/// gets a name of its own, `name-2`, and so its own files.
+fn find_machine(c: &Connection, key_id: i64, wanted: &str, install: Option<&str>) -> rusqlite::Result<(i64, String, bool)> {
+    let free = |name: &str, me: i64| -> rusqlite::Result<bool> {
+        Ok(c.query_row("SELECT 1 FROM machines WHERE key_id = ?1 AND name = ?2 AND id <> ?3", params![key_id, name, me], |_| Ok(())).optional()?.is_none())
+    };
+    let own_name = |me: i64| -> rusqlite::Result<String> {
+        if free(wanted, me)? {
+            return Ok(wanted.into());
+        }
+        let base: String = wanted.chars().take(60).collect();
+        for n in 2.. {
+            let name = format!("{base}-{n}");
+            if free(&name, me)? {
+                return Ok(name);
+            }
+        }
+        unreachable!()
+    };
+    let add = |name: String| -> rusqlite::Result<(i64, String, bool)> {
+        c.execute("INSERT INTO machines (key_id, name, hello, first_seen, last_seen, install) VALUES (?1, ?2, '{}', ?3, ?3, ?4)",
+            params![key_id, name, db::now(), install])?;
+        Ok((c.last_insert_rowid(), name, true))
+    };
+    let Some(install) = install.filter(|i| !i.is_empty()) else {
+        // A client before 1.1: key and name, as it always was.
+        return match c.query_row("SELECT id FROM machines WHERE key_id = ?1 AND name = ?2", params![key_id, wanted], |r| r.get(0)).optional()? {
+            Some(id) => Ok((id, wanted.into(), false)),
+            None => add(wanted.into()),
+        };
+    };
+    if let Some((id, key, name)) = c.query_row("SELECT id, key_id, name FROM machines WHERE install = ?1", [install],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))).optional()? {
+        if key != key_id || name != wanted {
+            let name = own_name(id)?;
+            c.execute("UPDATE machines SET key_id = ?1, name = ?2 WHERE id = ?3", params![key_id, name, id])?;
+            return Ok((id, name, false));
+        }
+        return Ok((id, name, false));
+    }
+    // Known by its name only until now (it has just been updated to 1.1).
+    if let Some(id) = c.query_row("SELECT id FROM machines WHERE key_id = ?1 AND name = ?2 AND install IS NULL", params![key_id, wanted], |r| r.get(0)).optional()? {
+        c.execute("UPDATE machines SET install = ?1 WHERE id = ?2", params![install, id])?;
+        return Ok((id, wanted.into(), false));
+    }
+    add(own_name(0)?)
 }
 
 async fn hello(State(app): State<Shared>, h: HeaderMap, Json(m): Json<Hello>) -> Result<Json<HelloReply>, ApiError> {
@@ -157,28 +248,21 @@ async fn hello(State(app): State<Shared>, h: HeaderMap, Json(m): Json<Hello>) ->
     }
     let c = app.db.lock().unwrap();
     let now = db::now();
-    let hello_json = serde_json::to_string(&m).unwrap_or_default();
-    let mid = match machine_id(&c, key_id, &name)? {
-        Some(id) => {
-            c.execute("UPDATE machines SET hello = ?1, last_seen = ?2 WHERE id = ?3", params![hello_json, now, id])?;
-            id
-        }
-        None => {
-            c.execute(
-                "INSERT INTO machines (key_id, name, hello, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?4)",
-                params![key_id, name, hello_json, now],
-            )?;
-            let id = c.last_insert_rowid();
-            db::event(&c, "info", &format!("{name} joined the farm"));
-            id
-        }
-    };
+    let (mid, name, new) = find_machine(&c, key_id, &name, m.install.as_deref())?;
+    c.execute("UPDATE machines SET hello = ?1, last_seen = ?2, last_worked = CASE WHEN ?3 THEN ?2 ELSE last_worked END WHERE id = ?4",
+        params![serde_json::to_string(&m).unwrap_or_default(), now, m.state.working, mid])?;
+    if new {
+        db::event(&c, "info", &format!("{name} joined the farm"));
+    }
     let paused: bool = c.query_row("SELECT paused FROM machines WHERE id = ?1", [mid], |r| r.get(0))?;
-    let mut sent = BTreeMap::new();
-    let mut st = c.prepare("SELECT runs.name, sent.bytes FROM sent JOIN runs ON runs.id = sent.run_id WHERE sent.machine_id = ?1")?;
-    for row in st.query_map([mid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-        let (run, bytes) = row?;
-        sent.insert(run, bytes as u64);
+    let (mut sent, mut safe) = (BTreeMap::new(), BTreeMap::new());
+    let mut st = c.prepare("SELECT runs.name, sent.bytes, sent.backed_up, sent.lost FROM sent JOIN runs ON runs.id = sent.run_id WHERE sent.machine_id = ?1")?;
+    for row in st.query_map([mid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))? {
+        let (run, bytes, backed_up, lost) = row?;
+        sent.insert(run.clone(), bytes as u64);
+        // Games deleted here by hand before they were on Hugging Face count as
+        // done, but the machine's copy may be the last one: it keeps those.
+        safe.insert(run, if lost == 0 { backed_up as u64 } else { 0 });
     }
     let mut message = None;
     let job = match db::active_run(&c) {
@@ -217,7 +301,7 @@ async fn hello(State(app): State<Shared>, h: HeaderMap, Json(m): Json<Hello>) ->
         Some(_) if paused => { message = Some("paused by the farm's owner".into()); None }
         _ => None,
     };
-    Ok(Json(HelloReply { machine: name, poll_seconds: app.cfg.poll_seconds, job, sent, message }))
+    Ok(Json(HelloReply { machine: name, poll_seconds: app.cfg.poll_seconds, job, sent, safe, message }))
 }
 
 #[derive(Deserialize)]
@@ -225,16 +309,24 @@ struct UploadQuery {
     run: String,
     offset: u64,
     name: String,
+    install: Option<String>,
+    /// "<bytes>-<sha256>" of what the machine has just before `offset`.
+    tail: Option<String>,
 }
 
-/// `shard=auto`: this machine's place among the farm's machines (keys not
-/// revoked, seen in the last day, in the order they joined) and how many there
-/// are. Together the machines cover every opening (IronRook's `shard=i/n`
-/// splits the 400 two-move prefixes), and no two of them play the same one.
+/// A machine counts for `shard=auto` until it has not worked for this long.
+const SHARD_SECS: i64 = 2 * 3600;
+
+/// `shard=auto`: this machine's place among the farm's machines at work (keys
+/// not revoked, not paused, working in the last two hours, in the order they
+/// joined) and how many there are. Together they cover every opening
+/// (IronRook's `shard=i/n` splits the 400 two-move prefixes), and no two of
+/// them play the same one.
 fn shard_of(c: &rusqlite::Connection, mid: i64) -> (usize, usize) {
-    let since = db::now() - 86_400;
+    let since = db::now() - SHARD_SECS;
     let ids: Vec<i64> = c
-        .prepare("SELECT m.id FROM machines m JOIN keys k ON k.id = m.key_id WHERE k.revoked IS NULL AND (m.last_seen >= ?1 OR m.id = ?2) ORDER BY m.id")
+        .prepare("SELECT m.id FROM machines m JOIN keys k ON k.id = m.key_id
+                  WHERE k.revoked IS NULL AND ((m.paused = 0 AND m.last_worked >= ?1) OR m.id = ?2) ORDER BY m.id")
         .and_then(|mut st| st.query_map(params![since, mid], |r| r.get(0))?.collect())
         .unwrap_or_default();
     let n = ids.len().clamp(1, 400);
@@ -261,18 +353,17 @@ async fn upload(State(app): State<Shared>, h: HeaderMap, Query(q): Query<UploadQ
     if proto::sha256_hex(&body) != want {
         return Err(bad("checksum does not match the data"));
     }
-    let (whole, games) = proto::whole_games(&body);
-    if whole != body.len() || games == 0 {
+    let (games, positions) = proto::check_games(&body).map_err(bad)?;
+    if games == 0 {
         return Err(bad("the data must be whole games"));
     }
-    let positions = proto::positions_in(&body);
     let app2 = app.clone();
     tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
         let _guard = app2.append.lock().unwrap();
         let (run_id, mid) = {
             let c = app2.db.lock().unwrap();
             let run_id = db::run_id(&c, &q.run).ok_or_else(|| bad(format!("no run named {}", q.run)))?;
-            let mid = machine_id(&c, key_id, &q.name)?.ok_or_else(|| bad("say hello first"))?;
+            let mid = machine_id(&c, key_id, &q.name, q.install.as_deref())?.ok_or_else(|| bad("say hello first"))?;
             (run_id, mid)
         };
         let dir = app2.cfg.data_dir.join("runs").join(&q.run);
@@ -283,30 +374,22 @@ async fn upload(State(app): State<Shared>, h: HeaderMap, Query(q): Query<UploadQ
         let base: i64 = app2.db.lock().unwrap()
             .query_row("SELECT base FROM sent WHERE run_id = ?1 AND machine_id = ?2", params![run_id, mid], |r| r.get(0))
             .optional()?.unwrap_or(0);
-        let have = base as u64 + std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let held = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let have = base as u64 + held;
+        let conflict = |differs: bool| (StatusCode::CONFLICT, Json(UploadReply { run: q.run.clone(), size: have, differs })).into_response();
         if q.offset != have {
-            return Ok((StatusCode::CONFLICT, Json(UploadReply { run: q.run, size: have })).into_response());
+            return Ok(conflict(false));
         }
-        {
-            use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(anyhow::Error::from)?;
-            f.write_all(&body).map_err(anyhow::Error::from)?;
-            f.sync_data().map_err(anyhow::Error::from)?;
+        if let Some(t) = &q.tail && !store::ends_with(&path, held, t).map_err(bad)? {
+            db::event(&app2.db.lock().unwrap(), "warning", &format!("{}'s file for {} no longer matches the farm's copy; it was told to go on after it", q.name, q.run));
+            return Ok(conflict(true));
         }
+        store::append(&path, held, &body)?;
         let size = have + body.len() as u64;
         let c = app2.db.lock().unwrap();
-        let now = db::now();
-        c.execute(
-            "INSERT INTO sent (run_id, machine_id, bytes, games, positions) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (run_id, machine_id) DO UPDATE SET bytes = ?3, games = games + ?4, positions = positions + ?5",
-            params![run_id, mid, size as i64, games as i64, positions as i64],
-        )?;
-        c.execute(
-            "INSERT INTO uploads (run_id, machine_id, at, bytes, games, positions) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![run_id, mid, now, body.len() as i64, games as i64, positions as i64],
-        )?;
-        c.execute("UPDATE machines SET last_upload = ?1 WHERE id = ?2", params![now, mid])?;
-        Ok(Json(UploadReply { run: q.run, size }).into_response())
+        store::record(&c, run_id, mid, size, body.len() as u64, games, positions, db::now())?;
+        c.execute("UPDATE machines SET last_upload = ?1 WHERE id = ?2", params![db::now(), mid])?;
+        Ok(Json(UploadReply { run: q.run.clone(), size, differs: false }).into_response())
     })
     .await
     .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -367,6 +450,61 @@ impl futures_core::Stream for ReceiverStream {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn db_with_keys(n: usize) -> Connection {
+        let c = db::open(std::path::Path::new(":memory:")).unwrap();
+        for i in 1..=n {
+            c.execute("INSERT INTO keys (name, hash, created) VALUES (?1, ?1, 0)", [format!("k{i}")]).unwrap();
+        }
+        c
+    }
+
+    #[test]
+    fn two_computers_of_one_name_stay_apart() {
+        let c = db_with_keys(2);
+        let (a, name, new) = find_machine(&c, 1, "vm", Some("im_a")).unwrap();
+        assert_eq!((name.as_str(), new), ("vm", true));
+        let (b, name, new) = find_machine(&c, 1, "vm", Some("im_b")).unwrap();
+        assert_eq!((name.as_str(), new), ("vm-2", true));
+        assert_ne!(a, b);
+        // Each is found again, by the name it wants and the one it was given.
+        assert_eq!(find_machine(&c, 1, "vm", Some("im_a")).unwrap(), (a, "vm".into(), false));
+        assert_eq!(find_machine(&c, 1, "vm-2", Some("im_b")).unwrap(), (b, "vm-2".into(), false));
+        assert_eq!(find_machine(&c, 1, "vm", Some("im_b")).unwrap(), (b, "vm-2".into(), false));
+        assert_eq!(machine_id(&c, 1, "vm", Some("im_b")).ok().flatten(), Some(b));
+        // A new key: the same machine, with what it has sent.
+        assert_eq!(find_machine(&c, 2, "vm", Some("im_a")).unwrap(), (a, "vm".into(), false));
+        assert_eq!(machine_id(&c, 2, "vm", Some("im_a")).ok().flatten(), Some(a));
+        assert_eq!(machine_id(&c, 1, "vm", Some("im_a")).ok().flatten(), None, "not under the old key");
+    }
+
+    #[test]
+    fn machines_from_before_ids_keep_their_place() {
+        let c = db_with_keys(1);
+        let (a, _, new) = find_machine(&c, 1, "box", None).unwrap();
+        assert!(new);
+        assert_eq!(find_machine(&c, 1, "box", None).unwrap(), (a, "box".into(), false));
+        assert_eq!(machine_id(&c, 1, "box", None).ok().flatten(), Some(a));
+        // Updated: it takes its row over, once.
+        assert_eq!(find_machine(&c, 1, "box", Some("im_x")).unwrap(), (a, "box".into(), false));
+        assert_eq!(find_machine(&c, 1, "box", Some("im_y")).unwrap().1, "box-2");
+    }
+
+    #[test]
+    fn shards_count_machines_at_work() {
+        let c = db_with_keys(1);
+        let ids: Vec<i64> = ["a", "b", "c", "d"].iter().map(|n| find_machine(&c, 1, n, Some(n)).unwrap().0).collect();
+        let worked = |id: i64, ago: i64| { c.execute("UPDATE machines SET last_worked = ?1 WHERE id = ?2", params![db::now() - ago, id]).unwrap(); };
+        for &id in &ids { worked(id, 60); }
+        assert_eq!(shard_of(&c, ids[3]), (3, 4));
+        worked(ids[1], SHARD_SECS + 60);
+        assert_eq!(shard_of(&c, ids[3]), (2, 3));
+        c.execute("UPDATE machines SET paused = 1 WHERE id = ?1", [ids[0]]).unwrap();
+        assert_eq!(shard_of(&c, ids[3]), (1, 2));
+        assert_eq!(shard_of(&c, ids[1]), (0, 3), "counts itself when it asks");
+    }
+
     #[test]
     fn shard_auto() {
         assert_eq!(super::machine_options("nodes=5000 shard=auto unique_starts=1", (2, 4)), "nodes=5000 shard=2/4 unique_starts=1");

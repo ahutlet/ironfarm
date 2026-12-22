@@ -5,3 +5,4 @@
 *.db-journal
 *.env
 ironfarm.toml
+__pycache__/

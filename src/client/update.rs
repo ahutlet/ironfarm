@@ -70,27 +70,23 @@ pub async fn run() -> Result<()> {
         std::fs::rename(&new, &exe)?;
     }
     println!("Updated IronFarm {mine} -> {tag}.");
-    restart_service();
+    restart_service(&exe);
     Ok(())
 }
 
-/// Restarts the background service when it is installed (it finishes its
-/// current games first).
-fn restart_service() {
-    let ok = |c: &mut Command| c.output().map(|o| o.status.success()).unwrap_or(false);
-    let restarted = if cfg!(target_os = "linux") {
-        let unit = std::env::var("HOME").map(|h| format!("{h}/.config/systemd/user/ironfarm.service")).unwrap_or_default();
-        std::path::Path::new(&unit).exists() && ok(Command::new("systemctl").args(["--user", "restart", "--no-block", "ironfarm.service"]))
-    } else if cfg!(target_os = "macos") {
-        let uid = Command::new("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-        ok(Command::new("launchctl").args(["kickstart", "-k", &format!("gui/{uid}/dev.ironrook.ironfarm")]))
-    } else {
-        ok(Command::new("schtasks").args(["/End", "/TN", "IronFarm"])) && ok(Command::new("schtasks").args(["/Run", "/TN", "IronFarm"]))
-    };
-    if restarted {
-        println!("The service is restarting with the new version (after its current games).");
-    } else {
+/// Starts the background service with the new version, when it is installed:
+/// the new program writes its own service file (it may have changed) and
+/// restarts it after the games in progress.
+fn restart_service(exe: &std::path::Path) {
+    if !super::service::installed() {
         println!("If IronFarm runs in the background, restart it to use the new version.");
+        return;
+    }
+    println!("Restarting the service with the new version, after its current games ...");
+    match Command::new(exe).args(["service", "install"]).output() {
+        Ok(o) if o.status.success() => println!("Restarted."),
+        Ok(o) => println!("Could not restart it: {}\nTry: ironfarm service install", String::from_utf8_lossy(&o.stderr).trim()),
+        Err(e) => println!("Could not restart it ({e}). Try: ironfarm service install"),
     }
 }
 

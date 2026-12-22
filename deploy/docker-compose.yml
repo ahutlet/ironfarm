@@ -20,6 +20,7 @@ services:
       IRONFARM_TURNSTILE_SECRET: ${IRONFARM_TURNSTILE_SECRET:-}
       HF_TOKEN: ${HF_TOKEN:-}
     restart: unless-stopped
+    stop_grace_period: 30s
 
   tunnel:
     image: cloudflare/cloudflared:latest

@@ -2,8 +2,8 @@
 
 The server runs in Docker next to `cloudflared`, which connects it to a
 Cloudflare Tunnel; nothing on the host is opened to the network. It needs
-little: a few hundred MB of memory and disk space for the games it holds
-between backups.
+little: 1 GB of memory (a backup compresses up to 256 MB of games at a time)
+and disk space for the games it holds between backups.
 
 1. **Cloudflare.** Create a tunnel (Zero Trust → Networks → Tunnels) and copy
    its token. Give it a public hostname, e.g. `farm.example.org`, pointing at
@@ -26,8 +26,9 @@ between backups.
    your account with it, and keep the key somewhere safe (it resets forgotten
    passwords: `ironfarm admin users passwd <name>`).
 5. **Updating:** `docker compose pull && docker compose up -d`. The data
-   folder and the database are kept. The image tag `1` follows every 1.x
-   release.
+   folder and the database are kept. The image tag `1` follows every
+   published 1.x release. Machines keep working while the server is down and
+   send their games afterwards.
 
 ## Settings (`ironfarm.toml`)
 
@@ -50,9 +51,14 @@ parts and pushes them, with the dataset's `manifest.json`, in one commit:
 `<generation>/<generation>-f<NN>-p<NNN>.games.zst` (for a run called `gen18`,
 `gen18/gen18-f01-p001.games.zst`: machine 1's first part). A part counts as
 backed up only after the farm has read the manifest back and its size and
-SHA-256 match the farm's own copy. If the dataset changed while a backup was
-being made (someone else pushed), the commit is refused and the backup runs
-again the next night, or by hand.
+SHA-256 match the farm's own copy. If the connection breaks after an upload,
+the next backup finds the part on the hub by its checksum and goes on after
+it. Trouble with one machine's file does not hold up the others.
+
+A backup that fails (or is refused because someone else changed the dataset
+meanwhile) is tried again up to three times, half an hour apart, then the next
+night; one that was due while the server was down runs when it is up again.
+Failures show on the dashboard and as a notification.
 
 A file `data/hf-card-template.md`, if present, becomes the dataset card
 (`README.md` on Hugging Face) with each backup: `{intro}` is replaced by a
@@ -63,6 +69,26 @@ machine and run, what is on disk, what is on Hugging Face and what exists
 only on the farm; **Free** drops the verified part of a file, **Delete**
 removes a whole file (if part of it is not on Hugging Face, after you type the
 run's name).
+
+Once the disk is `free_at_percent` full, the farm frees the oldest verified
+games by itself, whether or not backups are working.
+
+## After a crash or power cut
+
+Nothing needs doing. When it starts, the server cuts a half-written game off
+the end of a file, counts games that were written but not yet recorded,
+finishes an interrupted freeing of space, and takes up runs that were still
+being prepared. The **Overview** page's events say what was put right.
+
+## Runs
+
+`ironfarm admin runs new` refuses the options the client sets itself (`out`,
+`threads`, `net`, `format`, `positions`, `tree`, `seed`). `shard=auto` gives
+every machine its own slice of the openings; machines that are paused or have
+not worked for two hours do not count, so their slices are played by others.
+
+Builds uploaded with `ironfarm admin files add --kind engine` run only on
+machines whose owner has allowed it: `ironfarm limit --custom-builds allow`.
 
 ## Building the image yourself
 

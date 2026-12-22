@@ -2,7 +2,7 @@
 //! ui, leave. They read and write the files in IronFarm's folder; a running
 //! worker notices changes within a few seconds.
 
-use super::config::{self, Config, Status, log};
+use super::config::{self, Config, Install, Status, log};
 use super::sys;
 use crate::cli;
 use crate::proto::{Hello, HelloReply, Limits, State};
@@ -18,6 +18,7 @@ pub async fn join(j: cli::Join) -> Result<()> {
     cfg.server = server.clone();
     cfg.key = j.key.trim().to_string();
     cfg.name = name.clone();
+    cfg.leaving = false;
     if cfg.limits.hours.is_empty() {
         cfg.limits = Limits { threads: None, hours: "any".into(), on_battery: "pause".into() };
     }
@@ -26,6 +27,7 @@ pub async fn join(j: cli::Join) -> Result<()> {
         name: name.clone(), version: env!("CARGO_PKG_VERSION").into(), os: sys::os().into(), arch: sys::arch().into(),
         cpu: sys::cpu_name(), flags: sys::flags(), threads_total: sys::threads_total(), limits: cfg.limits.clone(),
         state: State { why_idle: Some("just joined".into()), ..Default::default() },
+        install: Some(Install::ensure(&server, false)?.id),
     };
     let r = reqwest::Client::new().post(format!("{server}/api/v1/hello")).bearer_auth(&cfg.key).json(&hello).send().await
         .with_context(|| format!("cannot reach the farm at {server}"))?;
@@ -38,6 +40,9 @@ pub async fn join(j: cli::Join) -> Result<()> {
     cfg.name = reply.machine.clone();
     cfg.save()?;
     log(&format!("Joined the farm at {server} as {}", cfg.name));
+    if cfg.name != name {
+        println!("The farm has another machine called {name}, so this one is {} there.", cfg.name);
+    }
     println!();
     match &reply.job {
         Some(job) => println!("The farm's current job: run {} with {} ({} nodes a move).", job.run, job.net.name, job.nodes),
@@ -86,6 +91,9 @@ pub fn status(json: bool) -> Result<()> {
         println!("  Last sent   {}", ago(t));
     }
     println!("  Limits      {}", describe_limits(&cfg));
+    if let Some(p) = s.problem.as_ref().filter(|p| s.why_idle.as_ref() != Some(p)) {
+        println!("\n  Problem: {p}");
+    }
     if let Some(m) = &s.message {
         println!("\n  Note: {m}");
     }
@@ -96,7 +104,7 @@ fn describe_limits(cfg: &Config) -> String {
     let threads = match cfg.limits.threads { Some(1) => "1 thread".into(), Some(t) => format!("{t} threads"), None => "all threads but one".into() };
     let hours = if cfg.limits.hours.is_empty() || cfg.limits.hours == "any" { "any hour".into() } else { format!("only {}", cfg.limits.hours) };
     let battery = if cfg.limits.on_battery == "run" { "runs on battery" } else { "pauses on battery" };
-    format!("{threads}, {hours}, {battery}")
+    format!("{threads}, {hours}, {battery}{}", if cfg.custom_builds { ", the farm's own engine builds allowed" } else { "" })
 }
 
 pub fn human(n: u64) -> String {
@@ -153,18 +161,25 @@ pub fn resume() -> Result<()> {
 pub fn limit(l: cli::Limit) -> Result<()> {
     let mut cfg = need_config()?;
     let total = sys::threads_total();
-    let changing = l.threads.is_some() || l.hours.is_some() || l.on_battery.is_some();
+    let changing = l.threads.is_some() || l.hours.is_some() || l.on_battery.is_some() || l.custom_builds.is_some();
     if let Some(t) = l.threads {
         if t == 0 || t > total { bail!("threads must be between 1 and {total} on this machine"); }
         cfg.limits.threads = Some(t);
     }
     if let Some(h) = &l.hours {
-        config::parse_hours(h).context("hours are \"any\" or a range like 22:00-08:00")?;
+        config::parse_hours(h).context("hours are \"any\" or a range like 22:00-08:00 (two different times)")?;
         cfg.limits.hours = h.trim().to_string();
     }
     if let Some(b) = &l.on_battery {
         if b != "pause" && b != "run" { bail!("--on-battery is pause or run"); }
         cfg.limits.on_battery = b.clone();
+    }
+    if let Some(b) = &l.custom_builds {
+        cfg.custom_builds = match b.as_str() {
+            "allow" => true,
+            "refuse" => false,
+            _ => bail!("--custom-builds is allow or refuse"),
+        };
     }
     if changing {
         cfg.save()?;
@@ -190,7 +205,7 @@ pub fn logs(lines: usize, json: bool) -> Result<()> {
 }
 
 pub fn ui() -> Result<()> {
-    let port = super::local_ui::PORT;
+    let port = super::local_ui::port();
     let url = format!("http://localhost:{port}");
     // Over SSH, or on a Linux server with no desktop, there is no browser here:
     // say how to reach the page through an SSH tunnel instead.
@@ -208,19 +223,44 @@ pub fn ui() -> Result<()> {
     Ok(())
 }
 
-pub fn leave(yes: bool) -> Result<()> {
-    let cfg = need_config()?;
-    if !yes {
+/// Stops, sends what is waiting, forgets the key and removes the service.
+/// The worker does the first three (here, when it is not running).
+pub async fn leave(l: cli::Leave) -> Result<()> {
+    let mut cfg = need_config()?;
+    if !l.yes {
         use std::io::Write;
-        print!("Disconnect {} from the farm at {} and forget its key? Games already sent stay with the farm. [y/N] ", cfg.name, cfg.server);
+        print!("Disconnect {} from the farm at {} and forget its key? Games not sent yet are sent first. [y/N] ", cfg.name, cfg.server);
         std::io::stdout().flush()?;
         let mut a = String::new();
         std::io::stdin().read_line(&mut a)?;
         if !a.trim().eq_ignore_ascii_case("y") { println!("Nothing changed."); return Ok(()); }
     }
-    std::fs::remove_file(Config::path())?;
-    log("Left the farm; key forgotten");
-    println!("Done. If the service is installed, remove it too: ironfarm service remove");
+    let alive = Status::load().is_some_and(|s| crate::server::db::now() - s.updated < 30);
+    if l.now {
+        std::fs::remove_file(Config::path())?;
+        log("Leaving the farm at once; key forgotten");
+    } else {
+        cfg.leaving = true;
+        cfg.save()?;
+        println!("Finishing the games in progress and sending them ...");
+        if alive {
+            let mut said = String::new();
+            while Config::load()?.is_some_and(|c| c.leaving) {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let note = Status::load().and_then(|s| s.message).unwrap_or_default();
+                if !note.is_empty() && note != said {
+                    println!("  {note}\n  (Ctrl-C stops waiting; `ironfarm leave --now` leaves without sending.)");
+                    said = note;
+                }
+            }
+        } else {
+            super::worker::Worker::new(cfg)?.run().await?;
+        }
+    }
+    println!("Left the farm; its key is forgotten.");
+    if super::service::installed() {
+        super::service::run(cli::ServiceAction::Remove)?;
+    }
     println!("This machine's own copies of its games are in {} (delete them by hand if you want the space).", sys::data_dir().join("runs").display());
     Ok(())
 }

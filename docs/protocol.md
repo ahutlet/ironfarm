@@ -15,14 +15,22 @@ it is and what it is doing; the server answers with what it should run.
 
 ```json
 {
-  "name": "desktop-2", "version": "1.0.0",
+  "name": "desktop-2", "version": "1.1.0", "install": "im_…",
   "os": "windows", "arch": "x86_64", "cpu": "AMD Ryzen 7 5800X", "flags": ["avx2", "bmi2"],
   "threads_total": 16,
   "limits": { "threads": 12, "hours": "17:00-08:00", "on_battery": "pause" },
   "state": { "working": true, "run": "gen18", "threads": 12, "paused_until": null,
-             "positions_per_hour": 2900000, "disk_free_bytes": 182000000000 }
+             "positions_per_hour": 2900000, "disk_free_bytes": 182000000000,
+             "why_idle": null, "problem": null }
 }
 ```
+
+`install` is the installation's random id, kept when the machine leaves or
+joins again. The server finds the machine by it, so a new key or name keeps
+its place and its games; another installation that uses a taken name under the
+same key is called `name-2` (the answer's `machine` says so). Clients before
+1.1 send no id and are found by key and name. `problem` is something the
+farm's owner should know: a failed engine check, a full disk.
 
 Answer:
 
@@ -37,16 +45,22 @@ Answer:
     "net": { "name": "TF17-1024", "sha256": "…", "bytes": 91241608,
              "url": "https://github.com/ahutlet/IronRook/releases/download/nets/TF17-1024.nnue" }
   },
-  "sent": { "gen18": 4813904224 }
+  "sent": { "gen18": 4813904224 },
+  "safe": { "gen18": 4513904224 }
 }
 ```
 
 `job` is `null` when there is nothing to run (the run is paused, or no run has
 started). `sent` gives, per run, how many bytes of this machine's file the
-server holds: the client resumes uploading from there. The engine is the
+server holds: the client resumes uploading from there. `safe` is how many of
+those bytes are verified on Hugging Face: with less than 3 GB of disk free the
+client clears these games, keeping only each game's 34-byte header (which
+`unique_starts` needs). The engine is the
 build for this machine's platform and CPU; `bench` is the node count
 `ironrook bench EvalFile=<net>` must print before the client trusts it (the
-server measured it when the run started). `url` says where to download the
+server measured it when the run started). Unless the machine's owner allows
+custom builds, the client also asks GitHub whether `sha256` is in IronRook's
+published release `version`, and refuses the job when it is not. `url` says where to download the
 file; it is absent for files uploaded to the farm by hand.
 
 ### `GET /api/v1/files/<sha256>`
@@ -56,14 +70,23 @@ the fallback when the `url` cannot be reached (the farm fetches a GitHub file
 on first request and keeps a copy). The client checks the SHA-256 before using
 any download and keeps it in its cache.
 
-### `POST /api/v1/upload?run=<run>&offset=<n>&name=<machine>`
+### `POST /api/v1/upload?run=<run>&offset=<n>&name=<machine>&install=<id>&tail=<bytes>-<sha256>`
 
-(`name` is needed because one key may serve several machines.) The body is a slice of the machine's games file for that run, starting at byte
-`offset`; header `X-Sha256` is its checksum. The server accepts it only if
-`offset` equals what it already holds (so a retried upload is never appended
-twice), the checksum matches and the slice is made of whole games. It answers
-with the new size; on a mismatch it answers `409` with the size it holds, and
-the client continues from there.
+The body is a slice of the machine's games file for that run, starting at byte
+`offset`; header `X-Sha256` is its checksum, and `tail` that of the (up to
+64 KB of) games just before it. The server accepts it only if `offset` equals
+what it already holds (so a retried upload is never appended twice), its own
+file ends with the same tail, the checksum matches and the slice is made of
+whole, sensible games. The games are on its disk before it answers with the
+new size. Otherwise it answers `409` with the size it holds and the client
+continues from there; `"differs": true` says that the tails do not match (the
+two files are not the same games), and then only games made from now on are
+sent, after what the server has.
+
+The client flushes games to its own disk before sending them. If a power cut
+still leaves its file shorter than the server's, it notes where the two line
+up from then on (`<run>.at` next to the file) and new games follow what the
+server has.
 
 ```json
 { "run": "gen18", "size": 4815512092 }

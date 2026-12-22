@@ -80,8 +80,27 @@ pub fn host_name() -> String {
     if s.is_empty() { "machine".into() } else { s }
 }
 
+#[cfg(windows)]
+mod win {
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct PowerStatus {
+        pub ac_line: u8,
+        pub battery_flag: u8,
+        pub battery_percent: u8,
+        pub system_flag: u8,
+        pub battery_seconds: u32,
+        pub battery_full_seconds: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn GetSystemPowerStatus(status: *mut PowerStatus) -> i32;
+        pub fn GetDiskFreeSpaceExW(dir: *const u16, free: *mut u64, total: *mut u64, all_free: *mut u64) -> i32;
+    }
+}
+
 /// True when running on battery (Linux: a battery present and no mains online;
-/// macOS: pmset). Windows: not detected yet (treated as mains).
+/// macOS: pmset; Windows: the system's power status).
 pub fn on_battery() -> bool {
     if cfg!(target_os = "linux") {
         let Ok(dir) = std::fs::read_dir("/sys/class/power_supply") else { return false };
@@ -99,15 +118,28 @@ pub fn on_battery() -> bool {
     } else if cfg!(target_os = "macos") {
         run("pmset", &["-g", "batt"]).is_some_and(|s| s.contains("'Battery Power'"))
     } else {
+        #[cfg(windows)]
+        {
+            let mut s = win::PowerStatus::default();
+            // 0: on battery; 1: mains; 255: unknown.
+            return unsafe { win::GetSystemPowerStatus(&mut s) } != 0 && s.ac_line == 0;
+        }
+        #[cfg(not(windows))]
         false
     }
 }
 
-/// Free bytes on the disk holding `dir` (Unix df; 0 when unknown).
+/// Free bytes on the disk holding `dir` (0 when unknown).
 pub fn disk_free(dir: &std::path::Path) -> u64 {
-    if cfg!(target_os = "windows") {
-        return 0;
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let (mut free, mut total, mut all) = (0u64, 0u64, 0u64);
+        let ok = unsafe { win::GetDiskFreeSpaceExW(path.as_ptr(), &mut free, &mut total, &mut all) };
+        return if ok != 0 { free } else { 0 };
     }
+    #[cfg(not(windows))]
     run("df", &["-Pk", &dir.to_string_lossy()])
         .and_then(|s| s.lines().nth(1).and_then(|l| l.split_whitespace().nth(3)).and_then(|x| x.parse::<u64>().ok()))
         .map(|k| k * 1024)
@@ -124,4 +156,13 @@ pub fn open_url(url: &str) -> bool {
         Command::new("xdg-open").arg(url).status()
     };
     r.is_ok_and(|s| s.success())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_disk_and_the_battery_can_be_read() {
+        assert!(super::disk_free(&std::env::temp_dir()) > 0);
+        super::on_battery();
+    }
 }

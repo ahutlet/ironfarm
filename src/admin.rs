@@ -82,13 +82,7 @@ pub async fn run(cmd: Admin) -> Result<()> {
         let api = Api { http: reqwest::Client::new(), l: Login { server: server.clone(), key } };
         api.get("/status").await.context("logging in")?;
         let p = login_path();
-        std::fs::create_dir_all(p.parent().unwrap())?;
-        std::fs::write(&p, serde_json::to_vec_pretty(&api.l)?)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))?;
-        }
+        crate::client::config::write_private(&p, &serde_json::to_vec_pretty(&api.l)?)?;
         println!("Logged in to {server}. Try: ironfarm admin status");
         return Ok(());
     }
@@ -117,11 +111,14 @@ pub async fn run(cmd: Admin) -> Result<()> {
             if o.json { return print_json(&v); }
             let mut rows = vec![vec!["MACHINE".into(), "STATUS".into(), "THREADS".into(), "HOURS".into(), "BUILD".into(), "PER HOUR".into(), "TODAY".into(), "LAST SENT".into()]];
             for m in v.as_array().into_iter().flatten() {
-                let status = match m["status"].as_str() { Some("idle") => format!("idle: {}", s(&m["why_idle"])), Some(x) => x.into(), None => "-".into() };
+                let status = match m["status"].as_str() { Some("idle") => format!("idle: {}", s(&m["why_idle"]).chars().take(60).collect::<String>()), Some(x) => x.into(), None => "-".into() };
                 rows.push(vec![s(&m["name"]), status, format!("{} of {}", m["threads"], m["threads_total"]), s(&m["limits"]["hours"]), s(&m["build"]),
                     human(m["positions_last_hour"].as_u64().unwrap_or(0)), human(m["positions_today"].as_u64().unwrap_or(0)), when(&m["last_upload"])]);
             }
             if rows.len() == 1 { println!("No machines yet. Make a key: ironfarm admin keys new <name>"); } else { table(rows); }
+            for m in v.as_array().into_iter().flatten().filter(|m| m["problem"].is_string()) {
+                println!("\n{} has a problem: {}", s(&m["name"]), s(&m["problem"]));
+            }
         }
         Admin::Runs(r) => match r {
             AdminRuns::List(o) => {
