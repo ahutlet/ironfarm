@@ -50,6 +50,27 @@ On the machine:
 
 Every command explains itself: `ironfarm <command> --help`.
 
+### In a sandbox
+
+The Docker client also runs in [gVisor](https://gvisor.dev), which keeps a
+program away from the computer's own kernel (Linux only). Install gVisor
+([its guide](https://gvisor.dev/docs/user_guide/install/)), add it to Docker
+once, and start the client with `--runtime=runsc`:
+
+```sh
+sudo runsc install && sudo systemctl reload docker
+
+docker run -d --name ironfarm --runtime=runsc --cpus=4 --restart unless-stopped --stop-timeout 300 \
+  -e IRONFARM_KEY=if_... -e IRONFARM_SERVER=https://farm.ironrook.dev \
+  -v ironfarm:/data ghcr.io/ahutlet/ironfarm:1
+```
+
+It plays the same games about 6% slower (measured on an AMD EPYC with 4
+threads). `--cpus` is the most it may use; the client leaves one of those
+threads free unless told otherwise (`docker exec ironfarm ironfarm limit
+--threads 4`). gVisor hides the battery, so on a laptop the client does not
+pause when unplugged, and the farm shows the processor as "unknown".
+
 ## How it works
 
 - **Joining.** A machine joins with a key. Without one the program does
