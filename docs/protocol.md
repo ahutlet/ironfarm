@@ -15,7 +15,7 @@ it is and what it is doing; the server answers with what it should run.
 
 ```json
 {
-  "name": "desktop-2", "version": "1.1.0", "install": "im_…",
+  "name": "desktop-2", "version": "1.1.1", "install": "im_…",
   "os": "windows", "arch": "x86_64", "cpu": "AMD Ryzen 7 5800X", "flags": ["avx2", "bmi2"],
   "threads_total": 16,
   "limits": { "threads": 12, "hours": "17:00-08:00", "on_battery": "pause" },
