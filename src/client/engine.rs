@@ -160,11 +160,11 @@ pub fn lock_output(games: &Path) -> Result<Option<Stdio>> {
     {
         use std::os::windows::fs::OpenOptionsExt;
         const SHARING_VIOLATION: i32 = 32;
-        return match std::fs::OpenOptions::new().read(true).share_mode(0).open(games) {
+        match std::fs::OpenOptions::new().read(true).share_mode(0).open(games) {
             Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Ok(None),
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(Some(Stdio::null())),
-        };
+        }
     }
     #[cfg(not(windows))]
     {

@@ -122,7 +122,8 @@ pub fn on_battery() -> bool {
         {
             let mut s = win::PowerStatus::default();
             // 0: on battery; 1: mains; 255: unknown.
-            return unsafe { win::GetSystemPowerStatus(&mut s) } != 0 && s.ac_line == 0;
+            let ok = unsafe { win::GetSystemPowerStatus(&mut s) } != 0;
+            ok && s.ac_line == 0
         }
         #[cfg(not(windows))]
         false
@@ -137,7 +138,7 @@ pub fn disk_free(dir: &std::path::Path) -> u64 {
         let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
         let (mut free, mut total, mut all) = (0u64, 0u64, 0u64);
         let ok = unsafe { win::GetDiskFreeSpaceExW(path.as_ptr(), &mut free, &mut total, &mut all) };
-        return if ok != 0 { free } else { 0 };
+        if ok != 0 { free } else { 0 }
     }
     #[cfg(not(windows))]
     run("df", &["-Pk", &dir.to_string_lossy()])
