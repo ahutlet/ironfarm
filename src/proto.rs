@@ -13,6 +13,57 @@ pub struct Limits {
     pub hours: String,
     /// "pause" or "run".
     pub on_battery: String,
+    /// This machine's owner lets the farm's owner change the three above.
+    /// Only ever set on the machine itself.
+    #[serde(default)]
+    pub remote: bool,
+}
+
+/// Limits the farm's owner wants for a machine that allows it. What is None stays.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct WantedLimits {
+    /// Grows with every change; a machine takes each one over once, so what is
+    /// set on it afterwards counts. (The farm gives the number.)
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub threads: Option<u32>,
+    #[serde(default)]
+    pub hours: Option<String>,
+    #[serde(default)]
+    pub on_battery: Option<String>,
+}
+
+impl WantedLimits {
+    /// Checks the values for a machine with `total` threads (both sides do).
+    pub fn check(&self, total: u32) -> Result<(), String> {
+        if self.threads.is_some_and(|t| t == 0 || t > total) {
+            return Err(format!("threads must be between 1 and {total} on this machine"));
+        }
+        if self.hours.as_ref().is_some_and(|h| parse_hours(h).is_none()) {
+            return Err("hours are \"any\" or a range like 22:00-08:00 (two different times)".into());
+        }
+        if self.on_battery.as_ref().is_some_and(|b| b != "pause" && b != "run") {
+            return Err("on battery is pause or run".into());
+        }
+        Ok(())
+    }
+}
+
+/// Parses "any" or "HH:MM-HH:MM"; returns None when invalid (also when the
+/// two times are the same, which would mean never).
+pub fn parse_hours(s: &str) -> Option<Option<(u32, u32)>> {
+    if s.trim().eq_ignore_ascii_case("any") || s.trim().is_empty() {
+        return Some(None);
+    }
+    let (a, b) = s.split_once('-')?;
+    let m = |t: &str| -> Option<u32> {
+        let (h, mi) = t.trim().split_once(':')?;
+        let (h, mi): (u32, u32) = (h.parse().ok()?, mi.parse().ok()?);
+        (h < 24 && mi < 60).then_some(h * 60 + mi)
+    };
+    let (a, b) = (m(a)?, m(b)?);
+    (a != b).then_some(Some((a, b)))
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -45,6 +96,9 @@ pub struct Hello {
     /// and recognises one that joins again with a new key.
     #[serde(default)]
     pub install: Option<String>,
+    /// The last change of limits from the farm this machine has taken over.
+    #[serde(default)]
+    pub limits_id: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -90,6 +144,9 @@ pub struct HelloReply {
     pub safe: BTreeMap<String, u64>,
     /// Anything the owner should see in `ironfarm status`, e.g. "key revoked".
     pub message: Option<String>,
+    /// New limits from the farm's owner, for a machine that allows it.
+    #[serde(default)]
+    pub limits: Option<WantedLimits>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

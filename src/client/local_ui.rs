@@ -59,7 +59,7 @@ fn is_local_host(host: &str) -> bool {
 
 async fn status() -> Json<Value> {
     let cfg = Config::load().ok().flatten().unwrap_or_default();
-    Json(json!({ "status": Status::load(), "limits": cfg.limits, "custom_builds": cfg.custom_builds, "paused_until": cfg.paused_until,
+    Json(json!({ "status": Status::load(), "limits": cfg.limits, "remote": cfg.limits.remote, "custom_builds": cfg.custom_builds, "paused_until": cfg.paused_until,
                  "name": cfg.name, "server": cfg.server, "log": tail_log(12) }))
 }
 

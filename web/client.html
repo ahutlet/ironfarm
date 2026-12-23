@@ -71,7 +71,7 @@
   <section class="card"><div class="card-head"><h2>Recent activity</h2></div><div class="log" id="log"></div></section>
   <section class="card"><div class="card-head"><h2>This computer</h2></div>
     <dl class="kv" id="info"></dl>
-    <p class="muted small" style="margin:.9rem 0 0">The farm chooses which games this computer plays and with which net, within your limits. <span id="builds">Only engine builds from IronRook's published releases run here.</span> To stop for good: <code>ironfarm leave</code>.</p>
+    <p class="muted small" style="margin:.9rem 0 0">The farm chooses which games this computer plays and with which net, within your limits. <span id="builds">Only engine builds from IronRook's published releases run here.</span> <span id="remote">Only you can change those limits.</span> To stop for good: <code>ironfarm leave</code>.</p>
   </section>
 </div>
 <footer class="foot"><span>Same as <code>ironfarm status</code> · only reachable from this computer</span><span id="updated"></span></footer>
@@ -114,6 +114,7 @@
     const note = s.message || (s.problem !== s.why_idle && s.problem) || "";
     $("note").hidden = !note; $("note-text").textContent = note;
     if (d.custom_builds) $("builds").textContent = "You allowed the farm's own engine builds here; ironfarm limit --custom-builds refuse turns that off.";
+    if (d.remote) $("remote").textContent = "You allowed the farm's owner to change these limits; ironfarm limit --remote refuse turns that off.";
     $("rate").textContent = F.short(s.positions_per_hour); $("today").textContent = F.short(s.positions_today);
     $("sent").textContent = F.bytes(s.sent_today_bytes || 0); $("sent-sub").textContent = s.last_upload ? `today, last ${F.ago(s.last_upload)}` : "today";
     $("waiting").textContent = F.bytes(s.waiting_bytes || 0);

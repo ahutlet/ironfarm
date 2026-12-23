@@ -4,6 +4,7 @@
 //! plus `activity.log`, one line per event.
 
 use crate::proto::Limits;
+pub use crate::proto::parse_hours;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -20,6 +21,9 @@ pub struct Config {
     /// IronRook release (its own test builds).
     #[serde(default)]
     pub custom_builds: bool,
+    /// The last change of limits from the farm that was taken over.
+    #[serde(default)]
+    pub limits_id: i64,
     /// `ironfarm leave` was asked for: finish, send everything, forget the key.
     #[serde(default)]
     pub leaving: bool,
@@ -150,22 +154,6 @@ pub fn log(line: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_path()) {
         let _ = f.write_all(text.as_bytes());
     }
-}
-
-/// Parses "any" or "HH:MM-HH:MM"; returns None when invalid (also when the
-/// two times are the same, which would mean never).
-pub fn parse_hours(s: &str) -> Option<Option<(u32, u32)>> {
-    if s.trim().eq_ignore_ascii_case("any") || s.trim().is_empty() {
-        return Some(None);
-    }
-    let (a, b) = s.split_once('-')?;
-    let m = |t: &str| -> Option<u32> {
-        let (h, mi) = t.trim().split_once(':')?;
-        let (h, mi): (u32, u32) = (h.parse().ok()?, mi.parse().ok()?);
-        (h < 24 && mi < 60).then_some(h * 60 + mi)
-    };
-    let (a, b) = (m(a)?, m(b)?);
-    (a != b).then_some(Some((a, b)))
 }
 
 /// Whether the local time now falls in the allowed hours (ranges may wrap midnight).

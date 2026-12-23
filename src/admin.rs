@@ -120,6 +120,13 @@ pub async fn run(cmd: Admin) -> Result<()> {
                 println!("\n{} has a problem: {}", s(&m["name"]), s(&m["problem"]));
             }
         }
+        Admin::Limit(l) => {
+            let all = api.get("/machines").await?;
+            let found: Vec<&Value> = all.as_array().into_iter().flatten().filter(|m| m["name"] == l.machine.as_str()).collect();
+            let [m] = found[..] else { bail!("{} called {}; see: ironfarm admin machines", if found.is_empty() { "no machine" } else { "several machines are" }, l.machine) };
+            api.post(&format!("/machines/{}/limits", m["id"]), json!({ "threads": l.threads, "hours": l.hours, "on_battery": l.on_battery })).await?;
+            println!("{} gets its new limits at its next contact, within a minute or two.", l.machine);
+        }
         Admin::Runs(r) => match r {
             AdminRuns::List(o) => {
                 let v = api.get("/runs").await?;

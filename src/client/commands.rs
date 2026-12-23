@@ -15,12 +15,17 @@ pub async fn join(j: cli::Join) -> Result<()> {
     let server = j.server.trim_end_matches('/').to_string();
     let name = j.name.unwrap_or_else(sys::host_name);
     let mut cfg = Config::load()?.unwrap_or_default();
+    if cfg.server != server {
+        // What one farm's owner was allowed is not for the next one.
+        (cfg.limits.remote, cfg.custom_builds, cfg.limits_id) = (false, false, 0);
+    }
+    cfg.limits.remote |= j.remote_limits;
     cfg.server = server.clone();
     cfg.key = j.key.trim().to_string();
     cfg.name = name.clone();
     cfg.leaving = false;
     if cfg.limits.hours.is_empty() {
-        cfg.limits = Limits { threads: None, hours: "any".into(), on_battery: "pause".into() };
+        cfg.limits = Limits { threads: None, hours: "any".into(), on_battery: "pause".into(), remote: j.remote_limits };
     }
     // Check the key before saving it.
     let hello = Hello {
@@ -28,6 +33,7 @@ pub async fn join(j: cli::Join) -> Result<()> {
         cpu: sys::cpu_name(), flags: sys::flags(), threads_total: sys::threads_total(), limits: cfg.limits.clone(),
         state: State { why_idle: Some("just joined".into()), ..Default::default() },
         install: Some(Install::ensure(&server, false)?.id),
+        limits_id: cfg.limits_id,
     };
     let r = reqwest::Client::new().post(format!("{server}/api/v1/hello")).bearer_auth(&cfg.key).json(&hello).send().await
         .with_context(|| format!("cannot reach the farm at {server}"))?;
@@ -47,6 +53,9 @@ pub async fn join(j: cli::Join) -> Result<()> {
     match &reply.job {
         Some(job) => println!("The farm's current job: run {} with {} ({} nodes a move).", job.run, job.net.name, job.nodes),
         None => println!("The farm has no job for this machine yet{}.", reply.message.map(|m| format!(" ({m})")).unwrap_or_default()),
+    }
+    if cfg.limits.remote {
+        println!("The farm's owner may change its limits (ironfarm limit --remote refuse stops that).");
     }
     println!(
         "It will use up to {} of this machine's {} threads, at any hour, pausing on battery.\n\n\
@@ -100,11 +109,12 @@ pub fn status(json: bool) -> Result<()> {
     Ok(())
 }
 
-fn describe_limits(cfg: &Config) -> String {
+pub fn describe_limits(cfg: &Config) -> String {
     let threads = match cfg.limits.threads { Some(1) => "1 thread".into(), Some(t) => format!("{t} threads"), None => "all threads".into() };
     let hours = if cfg.limits.hours.is_empty() || cfg.limits.hours == "any" { "any hour".into() } else { format!("only {}", cfg.limits.hours) };
     let battery = if cfg.limits.on_battery == "run" { "runs on battery" } else { "pauses on battery" };
-    format!("{threads}, {hours}, {battery}{}", if cfg.custom_builds { ", the farm's own engine builds allowed" } else { "" })
+    format!("{threads}, {hours}, {battery}{}{}", if cfg.limits.remote { ", the farm's owner may change these" } else { "" },
+        if cfg.custom_builds { ", the farm's own engine builds allowed" } else { "" })
 }
 
 pub fn human(n: u64) -> String {
@@ -158,10 +168,14 @@ pub fn resume() -> Result<()> {
     Ok(())
 }
 
+fn allow(word: &str) -> Option<bool> {
+    match word { "allow" => Some(true), "refuse" => Some(false), _ => None }
+}
+
 pub fn limit(l: cli::Limit) -> Result<()> {
     let mut cfg = need_config()?;
     let total = sys::threads_total();
-    let changing = l.threads.is_some() || l.hours.is_some() || l.on_battery.is_some() || l.custom_builds.is_some();
+    let changing = l.threads.is_some() || l.hours.is_some() || l.on_battery.is_some() || l.custom_builds.is_some() || l.remote.is_some();
     if let Some(t) = l.threads {
         if t == 0 || t > total { bail!("threads must be between 1 and {total} on this machine"); }
         cfg.limits.threads = Some(t);
@@ -175,11 +189,10 @@ pub fn limit(l: cli::Limit) -> Result<()> {
         cfg.limits.on_battery = b.clone();
     }
     if let Some(b) = &l.custom_builds {
-        cfg.custom_builds = match b.as_str() {
-            "allow" => true,
-            "refuse" => false,
-            _ => bail!("--custom-builds is allow or refuse"),
-        };
+        cfg.custom_builds = allow(b).context("--custom-builds is allow or refuse")?;
+    }
+    if let Some(b) = &l.remote {
+        cfg.limits.remote = allow(b).context("--remote is allow or refuse")?;
     }
     if changing {
         cfg.save()?;

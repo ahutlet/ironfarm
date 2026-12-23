@@ -188,7 +188,7 @@
       return `<tr><td>${esc(m.name)}<span class="sub">${cpu}</span></td><td>${F.chip(m.status, label)}</td>
         ${full ? `<td class="num hide-sm">${m.threads} of ${m.threads_total}</td><td class="hide-sm">${esc(m.limits?.hours === "any" || !m.limits?.hours ? "Any time" : m.limits.hours)}</td><td class="hide-sm">${esc(m.build || "—")}</td>` : ""}
         <td class="r">${rate}</td><td class="r hide-sm">${F.short(m.positions_today)}</td><td class="r hide-sm">${esc(F.ago(m.last_upload))}</td>
-        ${full ? `<td><button class="btn quiet small" data-machine="${m.id}" data-act="${m.paused_by_owner ? "resume" : "pause"}">${m.paused_by_owner ? "Resume" : "Pause"}</button></td>` : ""}</tr>`;
+        ${full ? `<td class="acts">${m.limits_changing ? `<span class="muted small">Changing…</span> ` : ""}${m.limits?.remote ? `<button class="btn quiet small" data-limits="${m.id}">Limits</button> ` : ""}<button class="btn quiet small" data-machine="${m.id}" data-act="${m.paused_by_owner ? "resume" : "pause"}">${m.paused_by_owner ? "Resume" : "Pause"}</button></td>` : ""}</tr>`;
     }).join("");
     return `<div class="table-wrap"><table><thead><tr><th>Machine</th><th>Status</th>
       ${full ? `<th class="hide-sm">Threads</th><th class="hide-sm">Hours</th><th class="hide-sm">Build</th>` : ""}
@@ -198,14 +198,43 @@
   // ---------- machines
   async function machines() {
     const ms = await api("/machines");
-    patch(app, head("Machines", "Each machine's owner sets its limits; the farm never uses more threads or hours than they allow.", `<a class="btn primary" href="#keys">Add a machine</a>`)
+    patch(app, head("Machines", "Each machine's owner sets its limits; the farm never uses more threads or hours than they allow. A machine set to <code>ironfarm limit --remote allow</code> can also be changed here.", `<a class="btn primary" href="#keys">Add a machine</a>`)
       + `<section class="card">${machineTable(ms, true)}</section>
       <p class="muted small" style="margin-top:.8rem">Quiet: says it is working but sent nothing for 30 minutes. Offline: no contact for 10 minutes. Pause stops that machine after its current games.</p>`);
+    app.querySelectorAll("[data-limits]").forEach((b) => (b.onclick = () => limitsDialog(ms.find((m) => m.id === +b.dataset.limits))));
     app.querySelectorAll("[data-machine]").forEach((b) => (b.onclick = async () => {
       b.disabled = true;
       await api(`/machines/${b.dataset.machine}/${b.dataset.act}`, { json: {} });
       refresh(false);
     }));
+  }
+
+  // The limits of a machine whose owner allows it. Outside the page's own part,
+  // so the refresh every 10 s leaves what is typed alone.
+  function limitsDialog(m) {
+    const [from, to] = m.limits.hours && m.limits.hours !== "any" ? m.limits.hours.split("-") : ["", ""];
+    const d = document.createElement("dialog");
+    d.className = "panel";
+    d.setAttribute("aria-labelledby", "lim-title");
+    d.innerHTML = `<form><h2 id="lim-title">Limits of ${esc(m.name)}</h2>
+      <label class="field"><span>Threads</span><input name="threads" type="number" min="1" max="${m.threads_total}" value="${m.limits.threads || m.threads_total}" required><div class="hint">This machine has ${m.threads_total}.</div></label>
+      <label class="field"><span>Hours</span><select name="when"><option value="any">Any time</option><option value="hours" ${from ? "selected" : ""}>Only between</option></select></label>
+      <div class="form-grid" data-hours ${from ? "" : "hidden"}><label class="field"><span>From</span><input name="from" type="time" value="${esc(from || "22:00")}"></label><label class="field"><span>To</span><input name="to" type="time" value="${esc(to || "08:00")}"></label></div>
+      <label class="field"><span>On battery</span><select name="battery"><option value="pause">Pause</option><option value="run" ${m.limits.on_battery === "run" ? "selected" : ""}>Keep working</option></select></label>
+      <div class="hint">The machine takes this over within a minute or two, finishing its games first. The hours are in its own time zone.</div>
+      <div class="btn-row"><button class="btn primary">Save</button><button class="btn quiet" type="button" data-close>Cancel</button><span class="error"></span></div></form>`;
+    document.body.append(d);
+    const f = d.querySelector("form");
+    f.when.onchange = () => (d.querySelector("[data-hours]").hidden = f.when.value !== "hours");
+    d.querySelector("[data-close]").onclick = () => d.close();
+    d.onclose = () => d.remove();
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const hours = f.when.value === "hours" ? `${f.from.value}-${f.to.value}` : "any";
+      try { await api(`/machines/${m.id}/limits`, { json: { threads: +f.threads.value, hours, on_battery: f.battery.value } }); d.close(); refresh(false); }
+      catch (err) { d.querySelector(".error").textContent = err.message; }
+    };
+    d.showModal();
   }
 
   // ---------- runs and files

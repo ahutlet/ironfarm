@@ -5,7 +5,8 @@
 #
 # Downloads the newest IronFarm from GitHub (checking its SHA-256), puts it in
 # ~/.local/bin (or /usr/local/bin when run as root), then, given "join <key>",
-# joins this farm and starts IronFarm with the computer.
+# joins this farm and starts IronFarm with the computer. Options of `ironfarm
+# join` may follow the key, e.g. --remote-limits.
 set -eu
 
 SERVER="{{server}}"
@@ -44,6 +45,8 @@ echo "Installed $("$dir/ironfarm" --version) in $dir"
 case ":$PATH:" in *":$dir:"*) ;; *) echo "Add $dir to your PATH to run 'ironfarm' by name." ;; esac
 
 if [ "${1:-}" = join ] && [ -n "${2:-}" ]; then
-  "$dir/ironfarm" join "$2" --server "$SERVER"
+  key=$2
+  shift 2
+  "$dir/ironfarm" join "$key" --server "$SERVER" "$@"
   "$dir/ironfarm" service install
 fi

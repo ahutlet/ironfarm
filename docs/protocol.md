@@ -18,7 +18,7 @@ it is and what it is doing; the server answers with what it should run.
   "name": "desktop-2", "version": "1.1.2", "install": "im_…",
   "os": "windows", "arch": "x86_64", "cpu": "AMD Ryzen 7 5800X", "flags": ["avx2", "bmi2"],
   "threads_total": 16,
-  "limits": { "threads": 12, "hours": "17:00-08:00", "on_battery": "pause" },
+  "limits": { "threads": 12, "hours": "17:00-08:00", "on_battery": "pause", "remote": false }, "limits_id": 0,
   "state": { "working": true, "run": "gen18", "threads": 12, "paused_until": null,
              "positions_per_hour": 2900000, "disk_free_bytes": 182000000000,
              "why_idle": null, "problem": null }
@@ -49,6 +49,14 @@ Answer:
   "safe": { "gen18": 4513904224 }
 }
 ```
+
+`limits` (absent unless something is to change) holds new limits from the farm's
+owner: `{ "id": 1798065000, "threads": 6, "hours": null, "on_battery": null }`,
+`null` for what stays. The server sends it only to a machine whose own
+`limits.remote` is true, and the client takes it over only then, each `id` once,
+after checking the values; its next hello confirms with `limits_id`. So a later
+change on the machine itself counts, and nothing sent by the farm can turn
+`remote` on.
 
 `job` is `null` when there is nothing to run (the run is paused, or no run has
 started). `sent` gives, per run, how many bytes of this machine's file the

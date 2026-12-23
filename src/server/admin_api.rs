@@ -2,7 +2,7 @@
 //! needs the admin key.
 
 use super::{ApiError, Shared, bad, db};
-use crate::proto::{self, Hello};
+use crate::proto::{self, Hello, WantedLimits};
 use axum::{
     Json, Router,
     body::Body,
@@ -23,6 +23,7 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/status", get(status))
         .route("/machines", get(machines))
+        .route("/machines/{id}/limits", post(machine_limits))
         .route("/machines/{id}/{action}", post(machine_action))
         .route("/runs", get(runs).post(new_run))
         .route("/runs/{name}/{action}", post(run_action))
@@ -58,7 +59,7 @@ fn machine_list(c: &rusqlite::Connection) -> Result<Vec<Value>, ApiError> {
         Local.from_local_datetime(&d).single().map(|t| t.timestamp()).unwrap_or(now - 86400)
     };
     let mut st = c.prepare(
-        "SELECT m.id, m.name, k.name, m.hello, m.first_seen, m.last_seen, m.last_upload, m.paused,
+        "SELECT m.id, m.name, k.name, m.hello, m.first_seen, m.last_seen, m.last_upload, m.paused, m.wanted IS NOT NULL,
            (SELECT COALESCE(SUM(positions), 0) FROM uploads u WHERE u.machine_id = m.id AND u.at > ?1),
            (SELECT COALESCE(SUM(positions), 0) FROM uploads u WHERE u.machine_id = m.id AND u.at > ?2)
          FROM machines m JOIN keys k ON k.id = m.key_id WHERE k.revoked IS NULL ORDER BY m.name",
@@ -67,12 +68,12 @@ fn machine_list(c: &rusqlite::Connection) -> Result<Vec<Value>, ApiError> {
         Ok((
             r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?,
             r.get::<_, i64>(4)?, r.get::<_, i64>(5)?, r.get::<_, Option<i64>>(6)?, r.get::<_, bool>(7)?,
-            r.get::<_, i64>(8)?, r.get::<_, i64>(9)?,
+            r.get::<_, bool>(8)?, r.get::<_, i64>(9)?, r.get::<_, i64>(10)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, name, key, hello, first, last, last_up, paused, hour, today) = row?;
+        let (id, name, key, hello, first, last, last_up, paused, changing, hour, today) = row?;
         let h: Hello = serde_json::from_str(&hello).unwrap_or_default();
         let status = if now - last > OFFLINE_SECS {
             "offline"
@@ -91,7 +92,7 @@ fn machine_list(c: &rusqlite::Connection) -> Result<Vec<Value>, ApiError> {
             "threads": h.state.threads, "limits": h.limits, "version": h.version,
             "build": proto::platforms(&h.os, &h.arch, &h.flags).first().cloned(),
             "last_seen": last, "last_upload": last_up, "positions_last_hour": hour, "positions_today": today,
-            "paused_by_owner": paused,
+            "paused_by_owner": paused, "limits_changing": changing,
         }));
     }
     Ok(out)
@@ -142,6 +143,35 @@ async fn machine_action(State(app): State<Shared>, h: HeaderMap, Path((id, actio
     let n = c.execute("UPDATE machines SET paused = ?1 WHERE id = ?2", params![paused, id])?;
     if n == 0 { return Err(ApiError(StatusCode::NOT_FOUND, "no such machine".into())); }
     Ok(Json(json!({ "id": id, "paused": paused })))
+}
+
+/// Asks a machine to change its limits: only one whose own settings allow it.
+/// It takes them over at its next contact, and checks both again itself.
+async fn machine_limits(State(app): State<Shared>, h: HeaderMap, Path(id): Path<i64>, Json(mut w): Json<WantedLimits>) -> Result<Json<Value>, ApiError> {
+    admin(&app, &h)?;
+    let c = app.db.lock().unwrap();
+    let (name, hello, waiting): (String, String, Option<String>) = c
+        .query_row("SELECT name, hello, wanted FROM machines WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "no such machine".into()))?;
+    let m: Hello = serde_json::from_str(&hello).unwrap_or_default();
+    if !m.limits.remote {
+        return Err(bad(format!("{name} does not allow this. On that machine (IronFarm 1.2 or newer): ironfarm limit --remote allow")));
+    }
+    w.check(m.threads_total).map_err(bad)?;
+    if (&w.threads, &w.hours, &w.on_battery) == (&None, &None, &None) {
+        return Err(bad("nothing to change"));
+    }
+    // One change may still be on its way: what this one leaves out stays in it.
+    let before = waiting.and_then(|x| serde_json::from_str::<WantedLimits>(&x).ok()).unwrap_or_default();
+    w = WantedLimits {
+        id: db::now().max(before.id + 1).max(m.limits_id + 1),
+        threads: w.threads.or(before.threads), hours: w.hours.or(before.hours), on_battery: w.on_battery.or(before.on_battery),
+    };
+    c.execute("UPDATE machines SET wanted = ?1 WHERE id = ?2", params![serde_json::to_string(&w).unwrap_or_default(), id])?;
+    let what: Vec<String> = [w.threads.map(|t| format!("{t} threads")), w.hours.clone().map(|h| format!("hours {h}")), w.on_battery.clone().map(|b| format!("on battery {b}"))]
+        .into_iter().flatten().collect();
+    db::event(&c, "info", &format!("new limits for {name}: {}", what.join(", ")));
+    Ok(Json(json!({ "machine": name, "limits": w })))
 }
 
 async fn runs(State(app): State<Shared>, h: HeaderMap) -> Result<Json<Value>, ApiError> {

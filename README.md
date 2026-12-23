@@ -39,12 +39,20 @@ The client uses every CPU thread it finds, at low priority, unless you set a
 limit (`ironfarm limit --threads 6`; in Docker `--cpus`, or
 `-e IRONFARM_MAX_THREADS=6`).
 
+On machines of your own you may want to change the limits from the dashboard:
+join with `--remote-limits`, or run `ironfarm limit --remote allow` (in Docker
+`-e IRONFARM_REMOTE_LIMITS=allow`). Then the Machines page has a Limits button
+for it, and `ironfarm admin limit <machine> --threads 6` works. It covers
+threads, hours and battery, nothing else, and only the machine itself can turn
+it on.
+
 On the machine:
 
 | Command | What it does |
 |---|---|
 | `ironfarm status` | what it is running, its rate, what is waiting to be sent |
 | `ironfarm limit --threads 6 --hours 22:00-08:00` | the most it may use (also `--on-battery pause`) |
+| `ironfarm limit --remote allow` | let the farm's owner change these limits too (off unless you turn it on; `refuse` turns it off) |
 | `ironfarm pause --for 2h`, `ironfarm resume` | stop and start again (games in progress are finished first) |
 | `ironfarm ui` | the same in a browser page, on this computer only (on a server it prints the SSH tunnel command to see it from your own computer) |
 | `ironfarm service install` | start with the computer (systemd, launchd or Task Scheduler) |

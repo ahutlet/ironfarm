@@ -10,7 +10,7 @@ pub mod github;
 pub mod backup;
 mod store;
 
-use crate::proto::{self, EngineRef, Hello, HelloReply, Job, NetRef, UploadReply};
+use crate::proto::{self, EngineRef, Hello, HelloReply, Job, NetRef, UploadReply, WantedLimits};
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
@@ -254,7 +254,13 @@ async fn hello(State(app): State<Shared>, h: HeaderMap, Json(m): Json<Hello>) ->
     if new {
         db::event(&c, "info", &format!("{name} joined the farm"));
     }
-    let paused: bool = c.query_row("SELECT paused FROM machines WHERE id = ?1", [mid], |r| r.get(0))?;
+    let (paused, wanted): (bool, Option<String>) = c.query_row("SELECT paused, wanted FROM machines WHERE id = ?1", [mid], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    // New limits wait here until the machine has them, or stops allowing it.
+    let mut limits = wanted.and_then(|w| serde_json::from_str::<WantedLimits>(&w).ok());
+    if limits.as_ref().is_some_and(|w| !m.limits.remote || m.limits_id >= w.id) {
+        c.execute("UPDATE machines SET wanted = NULL WHERE id = ?1", [mid])?;
+        limits = None;
+    }
     let (mut sent, mut safe) = (BTreeMap::new(), BTreeMap::new());
     let mut st = c.prepare("SELECT runs.name, sent.bytes, sent.backed_up, sent.lost FROM sent JOIN runs ON runs.id = sent.run_id WHERE sent.machine_id = ?1")?;
     for row in st.query_map([mid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))? {
@@ -301,7 +307,7 @@ async fn hello(State(app): State<Shared>, h: HeaderMap, Json(m): Json<Hello>) ->
         Some(_) if paused => { message = Some("paused by the farm's owner".into()); None }
         _ => None,
     };
-    Ok(Json(HelloReply { machine: name, poll_seconds: app.cfg.poll_seconds, job, sent, safe, message }))
+    Ok(Json(HelloReply { machine: name, poll_seconds: app.cfg.poll_seconds, job, sent, safe, message, limits }))
 }
 
 #[derive(Deserialize)]

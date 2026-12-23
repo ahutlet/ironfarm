@@ -47,7 +47,9 @@ pub fn open(path: &std::path::Path) -> Result<Connection> {
     c.execute_batch(super::backup::SCHEMA)?;
     for (table, col) in [("files", "url TEXT"), ("runs", "note TEXT"), ("sent", "base INTEGER NOT NULL DEFAULT 0"), ("sent", "lost INTEGER NOT NULL DEFAULT 0"),
         // The machine's installation id, when it was last at work, and a freeing of disk space in progress.
-        ("machines", "install TEXT"), ("machines", "last_worked INTEGER"), ("sent", "freeing INTEGER")] {
+        ("machines", "install TEXT"), ("machines", "last_worked INTEGER"), ("sent", "freeing INTEGER"),
+        // Limits the owner wants for a machine that allows it (proto::WantedLimits as JSON).
+        ("machines", "wanted TEXT")] {
         let _ = c.execute(&format!("ALTER TABLE {table} ADD COLUMN {col}"), []);
     }
     Ok(c)

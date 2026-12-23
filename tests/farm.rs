@@ -450,6 +450,60 @@ fn a_revoked_key_can_be_deleted() {
 }
 
 #[test]
+fn limits_change_from_the_farm_only_where_allowed() {
+    let farm = Farm::new("limits");
+    farm.new_run("gen1");
+    let total = std::thread::available_parallelism().unwrap().get() as u32;
+    let limits = |m: &Machine| -> serde_json::Value { serde_json::from_slice::<serde_json::Value>(&fs::read(m.dir.join("config.json")).unwrap()).unwrap()["limits"].clone() };
+    let waiting = || farm.db().query_row("SELECT COUNT(*) FROM machines WHERE wanted IS NOT NULL", [], |r| r.get::<_, i64>(0)).unwrap();
+    let (mut own, mut friends) = (Machine::join(&farm, "a", &farm.new_key("a"), "own"), Machine::join(&farm, "b", &farm.new_key("b"), "friends"));
+    own.cmd(&["limit", "--remote", "allow"]);
+    own.run();
+    friends.run();
+    farm.grow("gen1", 1, 2_000);
+    farm.grow("gen1", 2, 2_000);
+    // Refused for a machine that does not allow it, for values it cannot use, and with nothing to change.
+    let refused = |args: &[&str], why: &str| {
+        let e = farm.try_admin(&[&["limit"], args].concat()).expect_err("refused");
+        assert!(e.contains(why), "{args:?}: {e}");
+    };
+    refused(&["friends", "--hours", "22:00-08:00"], "does not allow this");
+    refused(&["own", "--threads", &(total + 1).to_string()], "threads must be");
+    refused(&["own", "--threads", "0"], "threads must be");
+    refused(&["own", "--hours", "8-9"], "hours are");
+    refused(&["own"], "nothing to change");
+    refused(&["nobody", "--threads", "1"], "no machine called");
+    // Taken over, both parts, and what was not named stays.
+    let threads = total.min(2);
+    farm.admin(&["limit", "own", "--threads", &threads.to_string()]);
+    farm.admin(&["limit", "own", "--hours", "00:00-23:59"]);
+    wait("the new limits", || (limits(&own)["threads"] == threads && limits(&own)["hours"] == "00:00-23:59").then_some(()));
+    assert_eq!((&limits(&own)["on_battery"], &limits(&own)["remote"]), (&"run".into(), &true.into()));
+    wait("work with them", || (own.status()["threads"] == threads && own.status()["working"] == true).then_some(()));
+    wait("the farm to know", || (waiting() == 0).then_some(()));
+    // A change on the machine afterwards stays.
+    own.cmd(&["limit", "--threads", "1"]);
+    wait("one thread again", || (own.status()["threads"] == 1).then_some(()));
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(limits(&own)["threads"], 1);
+    // Turned off there: refused, and a change still on its way is dropped, also for later.
+    own.stop();
+    farm.admin(&["limit", "own", "--threads", &total.to_string()]);
+    own.cmd(&["limit", "--remote", "refuse"]);
+    own.run();
+    wait("the change to be dropped", || (waiting() == 0).then_some(()));
+    refused(&["own", "--threads", "1"], "does not allow this");
+    own.cmd(&["limit", "--remote", "allow"]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!((&limits(&own)["threads"], &limits(&friends)["threads"], &limits(&friends)["remote"]), (&1.into(), &1.into(), &false.into()));
+    own.stop();
+    friends.stop();
+    for (id, m) in [(1, &own), (2, &friends)] {
+        assert_eq!(farm.held("gen1", id), m.games("gen1"));
+    }
+}
+
+#[test]
 fn a_machine_decides_what_it_runs() {
     let farm = Farm::new("trust");
     // Options that would reach past the machine owner's limits are refused at the farm…

@@ -74,8 +74,8 @@ pub enum Command {
 
     /// Set this machine's limits. The farm never uses more threads, and only
     /// works in the allowed hours. Limits are kept here; the farm cannot raise
-    /// them.
-    #[command(after_help = "Examples:\n  ironfarm limit                        (show the current limits)\n  ironfarm limit --threads 8\n  ironfarm limit --hours 22:00-08:00\n  ironfarm limit --hours any --on-battery pause")]
+    /// them unless you allow it (--remote allow).
+    #[command(after_help = "Examples:\n  ironfarm limit                        (show the current limits)\n  ironfarm limit --threads 8\n  ironfarm limit --hours 22:00-08:00\n  ironfarm limit --hours any --on-battery pause\n  ironfarm limit --remote allow         (your own machine: change it from the dashboard)")]
     Limit(Limit),
 
     /// Open this machine's status page (only reachable from this computer).
@@ -120,6 +120,10 @@ pub struct Join {
     /// The name this machine shows on the dashboard [default: this computer's name].
     #[arg(long)]
     pub name: Option<String>,
+    /// Let the farm's owner change this machine's limits (threads, hours,
+    /// battery) from the dashboard, as `ironfarm limit --remote allow`.
+    #[arg(long)]
+    pub remote_limits: bool,
 }
 
 #[derive(Args)]
@@ -155,6 +159,11 @@ pub struct Limit {
     /// you trust the farm's owner with this computer.
     #[arg(long, value_name = "allow|refuse")]
     pub custom_builds: Option<String>,
+    /// Whether the farm's owner may change these limits (threads, hours,
+    /// battery) from the dashboard. Refused unless you allow it here; what you
+    /// set here afterwards still counts.
+    #[arg(long, value_name = "allow|refuse")]
+    pub remote: Option<String>,
 }
 
 #[derive(Args)]
@@ -209,6 +218,10 @@ pub enum Admin {
     /// List machines with their status, limits and rate.
     #[command(after_help = "Examples:\n  ironfarm admin machines\n  ironfarm admin machines --json")]
     Machines(Output),
+    /// Change the limits of a machine whose own settings allow it (on that
+    /// machine: `ironfarm limit --remote allow`). Applies within a minute or two.
+    #[command(after_help = "Examples:\n  ironfarm admin limit desktop-5 --threads 6\n  ironfarm admin limit desktop-5 --hours 22:00-08:00")]
+    Limit(AdminLimit),
     /// Runs: list them, start a new one, pause or resume one.
     #[command(subcommand)]
     Runs(AdminRuns),
@@ -297,6 +310,21 @@ pub enum AdminRuns {
     Pause { name: String },
     /// Resume a paused run.
     Resume { name: String },
+}
+
+#[derive(Args)]
+pub struct AdminLimit {
+    /// The machine's name, as `ironfarm admin machines` shows it.
+    pub machine: String,
+    /// The most threads it may use.
+    #[arg(long)]
+    pub threads: Option<u32>,
+    /// When it may work: "any", or a range like 22:00-08:00 (that machine's time).
+    #[arg(long, value_name = "any|HH:MM-HH:MM")]
+    pub hours: Option<String>,
+    /// What to do on battery power.
+    #[arg(long, value_name = "pause|run")]
+    pub on_battery: Option<String>,
 }
 
 #[derive(Subcommand)]

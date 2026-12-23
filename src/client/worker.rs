@@ -8,7 +8,7 @@
 use super::config::{self, Config, Install, Status, log};
 use super::runs::{At, RunFile};
 use super::{engine, sys};
-use crate::proto::{self, Hello, HelloReply, Job, State, UploadReply};
+use crate::proto::{self, Hello, HelloReply, Job, State, UploadReply, WantedLimits};
 use anyhow::{Context, Result, bail};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -328,6 +328,9 @@ impl Worker {
                     self.cfg.name = r.machine.clone();
                     let _ = self.cfg.save();
                 }
+                if let Some(w) = &r.limits {
+                    self.new_limits(w);
+                }
                 self.status.machine = r.machine.clone();
                 self.status.sent = r.sent.clone();
                 self.reply = Some(r);
@@ -346,6 +349,31 @@ impl Worker {
                 self.next_hello = Instant::now() + seconds("IRONFARM_UPLOAD_SECONDS", 60).min(Duration::from_secs(60));
                 self.status.message = Some(format!("cannot reach the farm, will retry: {e:#}"));
             }
+        }
+    }
+
+    /// Limits from the farm's owner: taken over once, and only when this
+    /// machine's own settings allow it (whatever the farm says).
+    fn new_limits(&mut self, w: &WantedLimits) {
+        // The file, not the copy in memory: it may have changed since.
+        let Ok(Some(mut c)) = Config::load() else { return };
+        if !c.limits.remote || w.id <= c.limits_id {
+            return;
+        }
+        c.limits_id = w.id;
+        let text = match w.check(self.status.threads_total) {
+            Ok(()) => {
+                let l = &mut c.limits;
+                l.threads = w.threads.or(l.threads);
+                l.hours = w.hours.clone().unwrap_or(std::mem::take(&mut l.hours));
+                l.on_battery = w.on_battery.clone().unwrap_or(std::mem::take(&mut l.on_battery));
+                format!("Limits changed by the farm's owner: {}", super::commands::describe_limits(&c))
+            }
+            Err(e) => format!("Limits from the farm's owner not used: {e}"),
+        };
+        if c.save().is_ok() {
+            log(&text);
+            self.cfg = c;
         }
     }
 
@@ -372,6 +400,7 @@ impl Worker {
                 problem: s.problem.clone(),
             },
             install: Some(self.install.id.clone()),
+            limits_id: self.cfg.limits_id,
         };
         let r = self.http.post(format!("{}/api/v1/hello", self.cfg.server)).timeout(Duration::from_secs(30)).bearer_auth(&self.cfg.key).json(&h).send().await?;
         if r.status() == reqwest::StatusCode::UNAUTHORIZED {
