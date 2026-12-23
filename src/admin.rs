@@ -157,6 +157,7 @@ pub async fn run(cmd: Admin) -> Result<()> {
                 table(rows);
             }
             AdminKeys::Revoke { name } => { api.post(&format!("/keys/{name}/revoke"), json!({})).await?; println!("Key {name} revoked: its machines stop at their next contact. Their data stays."); }
+            AdminKeys::Delete { name } => { api.post(&format!("/keys/{name}/delete"), json!({})).await?; println!("Key {name} deleted."); }
         },
         Admin::Files(f) => match f {
             AdminFiles::List(o) => {

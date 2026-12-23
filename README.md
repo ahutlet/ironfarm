@@ -77,14 +77,15 @@ and the farm shows the processor as "unknown".
 ## How it works
 
 - **Joining.** A machine joins with a key. Without one the program does
-  nothing; a revoked key stops its machines at their next contact. The farm
-  can only start IronRook's own self-play, within the limits set on the
-  machine: the client checks with GitHub that an engine build is part of a
-  published IronRook release, and refuses run options that would change its
-  owner's limits or write elsewhere. (For a farm's own test builds, a
-  machine's owner can allow them: `ironfarm limit --custom-builds allow`.)
-  Each installation has a random id, so computers with the same name stay
-  apart and a machine that joins again with a new key continues where it was.
+  nothing; a revoked key stops its machines at their next contact, and can be
+  deleted if no machine ever used it. The farm can only start IronRook's own
+  self-play, within the limits set on the machine: the client checks with
+  GitHub that an engine build is part of a published IronRook release, and
+  refuses run options that would change its owner's limits or write elsewhere.
+  (For a farm's own test builds, a machine's owner can allow them: `ironfarm
+  limit --custom-builds allow`.) Each installation has a random id, so
+  computers with the same name stay apart and a machine that joins again with
+  a new key continues where it was.
 - **Working.** Every minute the client tells the server what it is doing and
   gets back what to run: an IronRook release, a net and the run's settings.
   It downloads the build for its CPU and the net from IronRook's GitHub

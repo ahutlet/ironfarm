@@ -212,7 +212,7 @@ pub enum Admin {
     /// Runs: list them, start a new one, pause or resume one.
     #[command(subcommand)]
     Runs(AdminRuns),
-    /// Keys: make one for a new machine, list them, revoke one.
+    /// Keys: make one for a new machine, list them, revoke or delete one.
     #[command(subcommand)]
     Keys(AdminKeys),
     /// Nets and IronRook builds the machines download: list or add them.
@@ -314,6 +314,8 @@ pub enum AdminKeys {
     List(Output),
     /// Revoke a key: its machines stop at their next contact. Their data stays.
     Revoke { name: String },
+    /// Delete a revoked key that no machine has used. Its name can be used again.
+    Delete { name: String },
 }
 
 #[derive(Subcommand)]

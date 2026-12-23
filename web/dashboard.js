@@ -273,7 +273,7 @@
     const ks = await api("/keys");
     const rows = ks.map((k) => `<tr><td>${esc(k.name)}</td><td>${k.machines ? esc(k.machines) : `<span class="muted">not joined yet</span>`}</td>
       <td class="hide-sm">${k.may_test ? "Datagen, timed tests" : "Datagen"}</td><td class="hide-sm">${F.date(k.created)}</td><td>${esc(F.ago(k.last_seen))}</td>
-      <td>${k.revoked ? `<span class="muted">Revoked</span>` : `<button class="btn danger small" data-revoke="${esc(k.name)}">Revoke</button>`}</td></tr>`).join("");
+      <td>${k.revoked ? `<span class="muted">Revoked</span>${k.machines ? "" : ` <button class="btn danger small" data-delete="${esc(k.name)}">Delete</button>`}` : `<button class="btn danger small" data-revoke="${esc(k.name)}">Revoke</button>`}</td></tr>`).join("");
     app.innerHTML = head("Keys", "A machine joins with a key. Without one the program does nothing; a revoked key stops its machines at their next contact (their data stays).",
       `<button class="btn primary" id="new-key-btn">New key</button>`) + `
       <section class="panel" id="new-key" hidden style="margin-bottom:1rem">
@@ -300,11 +300,13 @@
         kf.hidden = true;
       } catch (err) { document.getElementById("key-err").textContent = err.message; }
     };
-    app.querySelectorAll("[data-revoke]").forEach((b) => (b.onclick = async () => {
-      if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Click again to revoke"; setTimeout(() => { b.dataset.confirm = ""; b.textContent = "Revoke"; }, 4000); return; }
-      await api(`/keys/${encodeURIComponent(b.dataset.revoke)}/revoke`, { json: {} });
-      refresh(false);
-    }));
+    for (const [what, label] of [["revoke", "Revoke"], ["delete", "Delete"]]) {
+      app.querySelectorAll(`[data-${what}]`).forEach((b) => (b.onclick = async () => {
+        if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = `Click again to ${what}`; setTimeout(() => { b.dataset.confirm = ""; b.textContent = label; }, 4000); return; }
+        await api(`/keys/${encodeURIComponent(b.dataset[what])}/${what}`, { json: {} });
+        refresh(false);
+      }));
+    }
   }
 
   // ---------- data: backups to Hugging Face, the disk, and deleting by hand

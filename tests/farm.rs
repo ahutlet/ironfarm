@@ -423,6 +423,33 @@ fn a_new_key_continues_where_the_old_one_stopped() {
 }
 
 #[test]
+fn a_revoked_key_can_be_deleted() {
+    let farm = Farm::new("delete");
+    let names = || farm.db().prepare("SELECT name FROM keys ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<Vec<String>, _>>().unwrap();
+    let refused = |name: &str, why: &str| {
+        let e = farm.try_admin(&["keys", "delete", name]).expect_err("refused");
+        assert!(e.contains(why), "{name}: {e}");
+    };
+    farm.new_run("gen1");
+    farm.new_key("spare");
+    refused("spare", "revoke it first");
+    refused("nobody", "no key called");
+    // Its name is taken until it is deleted.
+    farm.admin(&["keys", "revoke", "spare"]);
+    assert!(farm.try_admin(&["keys", "new", "spare"]).is_err());
+    farm.admin(&["keys", "delete", "spare"]);
+    assert_eq!(names(), Vec::<String>::new());
+    // A key that a machine has used stays, and so does the machine.
+    let mut m = Machine::join(&farm, "m", &farm.new_key("spare"), "box");
+    m.run();
+    farm.grow("gen1", 1, 5_000);
+    farm.admin(&["keys", "revoke", "spare"]);
+    m.stop();
+    refused("spare", "used by a machine");
+    assert_eq!((names(), farm.machines()), (vec!["spare".to_string()], vec![(1, "box".into())]));
+}
+
+#[test]
 fn a_machine_decides_what_it_runs() {
     let farm = Farm::new("trust");
     // Options that would reach past the machine owner's limits are refused at the farm…

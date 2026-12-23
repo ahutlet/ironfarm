@@ -28,6 +28,7 @@ pub fn routes() -> Router<Shared> {
         .route("/runs/{name}/{action}", post(run_action))
         .route("/keys", get(keys).post(new_key))
         .route("/keys/{name}/revoke", post(revoke_key))
+        .route("/keys/{name}/delete", post(delete_key))
         .route("/files", get(files).post(add_file))
         .route("/github", get(github))
         .route("/backups", get(backups))
@@ -383,6 +384,25 @@ async fn revoke_key(State(app): State<Shared>, h: HeaderMap, Path(name): Path<St
     if n == 0 { return Err(bad(format!("no active key called {name}"))); }
     db::event(&c, "info", &format!("key {name} revoked"));
     Ok(Json(json!({ "name": name, "revoked": true })))
+}
+
+/// Takes a revoked key off the list, which also frees its name. One that a
+/// machine has used stays: the machine, and through it its games, point to it.
+async fn delete_key(State(app): State<Shared>, h: HeaderMap, Path(name): Path<String>) -> Result<Json<Value>, ApiError> {
+    admin(&app, &h)?;
+    let c = app.db.lock().unwrap();
+    let n = c.execute(
+        "DELETE FROM keys WHERE name = ?1 AND revoked IS NOT NULL AND id NOT IN (SELECT key_id FROM machines)", [&name])?;
+    if n == 0 {
+        let found = c.query_row("SELECT revoked IS NULL FROM keys WHERE name = ?1", [&name], |r| r.get::<_, bool>(0)).optional()?;
+        return Err(bad(match found {
+            None => format!("no key called {name}"),
+            Some(true) => format!("{name} is active: revoke it first"),
+            Some(false) => format!("{name} was used by a machine, whose games stay on record: it cannot be deleted"),
+        }));
+    }
+    db::event(&c, "info", &format!("key {name} deleted"));
+    Ok(Json(json!({ "name": name, "deleted": true })))
 }
 
 async fn files(State(app): State<Shared>, h: HeaderMap) -> Result<Json<Value>, ApiError> {
