@@ -155,7 +155,7 @@ async fn machine_limits(State(app): State<Shared>, h: HeaderMap, Path(id): Path<
         .ok_or(ApiError(StatusCode::NOT_FOUND, "no such machine".into()))?;
     let m: Hello = serde_json::from_str(&hello).unwrap_or_default();
     if !m.limits.remote {
-        return Err(bad(format!("{name} does not allow this. On that machine (IronFarm 1.2 or newer): ironfarm limit --remote allow")));
+        return Err(bad(format!("{name} does not allow this. On that machine (IronFarm 1.1.2 or newer): ironfarm limit --remote allow")));
     }
     w.check(m.threads_total).map_err(bad)?;
     if (&w.threads, &w.hours, &w.on_battery) == (&None, &None, &None) {
